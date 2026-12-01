@@ -6,13 +6,24 @@ use std::sync::{
 };
 
 use assert_cmd::Command;
-use common::{base_command, parse_json, write_repo, write_tracked_workflow};
+use common::{base_command, keyless_command, parse_json, write_repo, write_tracked_workflow};
 use serde_json::{Value, json};
 use tempfile::tempdir;
 use wiremock::{
     Mock, MockServer, Request, Respond, ResponseTemplate,
     matchers::{header, method, path, query_param},
 };
+
+/// Names a snapshot of an error whose hint depends on the credential store:
+/// test runs on Linux have no reachable keyring (see `keyless_command`), so
+/// the token cannot be looked up instead of being absent.
+fn platform_snapshot(name: &str) -> String {
+    if cfg!(target_os = "linux") {
+        format!("{name}_without_keyring")
+    } else {
+        name.to_string()
+    }
+}
 
 struct JsonSequenceResponder {
     calls: Arc<AtomicUsize>,
@@ -83,11 +94,7 @@ async fn snapshot_ls_auth_error() {
     // Write repo but don't set token env var
     common::write_repo_with_alias(dir.path(), "http://localhost:9999", "notoken");
 
-    let output = Command::cargo_bin("n8nc")
-        .expect("n8nc binary")
-        .arg("--json")
-        .arg("--repo-root")
-        .arg(dir.path())
+    let output = keyless_command(dir.path())
         .arg("ls")
         .output()
         .expect("run ls");
@@ -98,7 +105,7 @@ async fn snapshot_ls_auth_error() {
     let mut settings = snapshot_settings();
     settings.add_redaction(".error.message", "[ERROR_MSG]");
     settings.bind(|| {
-        insta::assert_json_snapshot!("ls_auth_error", json);
+        insta::assert_json_snapshot!(platform_snapshot("ls_auth_error"), json);
     });
 }
 
@@ -1151,11 +1158,7 @@ async fn snapshot_runs_ls_auth_error() {
     let dir = tempdir().unwrap();
     common::write_repo_with_alias(dir.path(), "http://localhost:9999", "notoken");
 
-    let output = Command::cargo_bin("n8nc")
-        .expect("n8nc binary")
-        .arg("--json")
-        .arg("--repo-root")
-        .arg(dir.path())
+    let output = keyless_command(dir.path())
         .arg("runs")
         .arg("ls")
         .arg("--instance")
@@ -1171,7 +1174,7 @@ async fn snapshot_runs_ls_auth_error() {
     let mut settings = snapshot_settings();
     settings.add_redaction(".error.message", "[ERROR_MSG]");
     settings.bind(|| {
-        insta::assert_json_snapshot!("runs_ls_auth_error", json);
+        insta::assert_json_snapshot!(platform_snapshot("runs_ls_auth_error"), json);
     });
 }
 

@@ -226,9 +226,8 @@ async fn build_credential_list_result(
         return build_workflow_reference_credential_list(args, None, client).await;
     }
 
-    let session_cookie = resolve_session_cookie(alias, "credential")?;
-    let browser_id = resolve_browser_id(alias, "credential")?;
-
+    // Session secrets are read only on the paths that use them: a keyring
+    // lookup can wait on an unlock prompt, which `--source public` must not.
     match args.source {
         CredentialSource::Auto => match client.list_credentials_public().await {
             Ok(inventory) => {
@@ -242,6 +241,8 @@ async fn build_credential_list_result(
                 .await
             }
             Err(public_err) if credential_inventory_fallback_allowed(&public_err) => {
+                let session_cookie = resolve_session_cookie(alias, "credential")?;
+                let browser_id = resolve_browser_id(alias, "credential")?;
                 if let Some(cookie) = session_cookie.as_ref().map(|secret| secret.value.as_str()) {
                     if let Some(browser_id) =
                         browser_id.as_ref().map(|secret| secret.value.as_str())
@@ -319,14 +320,14 @@ async fn build_credential_list_result(
             .await
         }
         CredentialSource::RestSession => {
-            let cookie = session_cookie.ok_or_else(|| {
+            let cookie = resolve_session_cookie(alias, "credential")?.ok_or_else(|| {
                 AppError::auth(
                     "credential",
                     format!("No session cookie is configured for `{alias}`.",),
                 )
                 .with_suggestion(session_auth_setup_hint(alias))
             })?;
-            let browser_id = browser_id.ok_or_else(|| {
+            let browser_id = resolve_browser_id(alias, "credential")?.ok_or_else(|| {
                 AppError::auth(
                     "credential",
                     format!("No browser ID is configured for `{alias}`."),

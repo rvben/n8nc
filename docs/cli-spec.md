@@ -152,6 +152,12 @@ Browser-session auth for the internal REST fallback is resolved in this order:
 1. `N8NC_SESSION_COOKIE_<ALIAS>` plus `N8NC_BROWSER_ID_<ALIAS>`
 2. OS keychain entries stored by `auth session add`
 
+The OS keychain is the macOS Keychain, the Windows Credential Manager, or the Linux Secret Service. When the keychain cannot be used (no Secret Service, as is usual on WSL and headless Linux, or a locked keyring):
+
+- commands that need the token fail with exit code `4` and a hint naming the `N8NC_TOKEN_<ALIAS>` variable;
+- browser-session auth counts as not configured, so commands fall back as they do without it;
+- `auth list` reports the affected sources as `unavailable` (the other values are `env`, `keychain` and `missing`).
+
 Example:
 
 - `N8NC_TOKEN_PROD`

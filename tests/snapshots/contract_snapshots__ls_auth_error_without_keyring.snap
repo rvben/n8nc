@@ -1,0 +1,11 @@
+---
+source: tests/contract_snapshots.rs
+expression: json
+---
+{
+  "error": {
+    "kind": "auth",
+    "message": "[ERROR_MSG]",
+    "hint": "The system keyring cannot be used: it is locked, or none is running (WSL and headless Linux usually run no Secret Service). Set N8NC_TOKEN_NOTOKEN instead."
+  }
+}

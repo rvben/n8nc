@@ -130,6 +130,8 @@ Optional browser-session auth (for credential inventory fallback):
 1. `N8NC_SESSION_COOKIE_<ALIAS>` + `N8NC_BROWSER_ID_<ALIAS>` env vars
 2. OS keychain entries from `n8nc auth session add`
 
+The OS keychain is the macOS Keychain, the Windows Credential Manager, or the Secret Service on Linux (GNOME Keyring, KWallet). WSL and headless Linux usually run no Secret Service: set the environment variables there. `n8nc auth list` reports each secret's source as `env`, `keychain`, `missing`, or `unavailable` when the keychain cannot be read.
+
 ## Workflow execution
 
 `trigger` calls webhook URLs directly. For non-webhook workflows, configure an external backend in `n8n.toml`:

@@ -5,7 +5,7 @@ use serde_json::json;
 use crate::{
     api::{ApiClient, ListOptions},
     auth::{
-        browser_id_env_var_name, ensure_alias_exists, list_auth_statuses,
+        browser_id_env_var_name, ensure_alias_exists, is_present, list_auth_statuses,
         read_session_cookie_from_stdin, read_token_from_stdin, remove_browser_id,
         remove_session_cookie, remove_token, resolve_browser_id, resolve_session_cookie,
         session_cookie_env_var_name, store_browser_id, store_session_cookie, store_token,
@@ -198,7 +198,7 @@ async fn cmd_auth_list(context: &Context, _args: AuthListArgs) -> Result<(), App
     // Works without a config file: shows an empty list when no repo is configured.
     let repo = crate::config::load_repo(context.repo_root.as_deref()).ok();
     let rows: Vec<AuthListRow> = if let Some(ref repo) = repo {
-        list_auth_statuses(repo)?
+        list_auth_statuses(repo)
             .into_iter()
             .map(|status| AuthListRow {
                 alias: status.alias,
@@ -282,13 +282,15 @@ async fn cmd_auth_session_remove(context: &Context, args: AuthAliasArgs) -> Resu
 fn auth_session_status_label(row: &AuthListRow) -> String {
     if row.session_ready {
         format!("{}+{}", row.session_cookie_source, row.browser_id_source)
-    } else if row.session_cookie_source != "missing" || row.browser_id_source != "missing" {
+    } else if is_present(&row.session_cookie_source) || is_present(&row.browser_id_source) {
         format!(
             "partial({}+{})",
             row.session_cookie_source, row.browser_id_source
         )
+    } else if row.session_cookie_source == row.browser_id_source {
+        row.session_cookie_source.clone()
     } else {
-        "missing".to_string()
+        format!("{}+{}", row.session_cookie_source, row.browser_id_source)
     }
 }
 

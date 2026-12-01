@@ -1099,11 +1099,7 @@ async fn doctor_json_reports_failure_with_attached_data() {
     let alias = "doctor-missing-token-alias-7f5a1c";
     write_repo_with_alias(repo.path(), &server.uri(), alias);
 
-    let output = Command::cargo_bin("n8nc")
-        .expect("n8nc binary")
-        .arg("--json")
-        .arg("--repo-root")
-        .arg(repo.path())
+    let output = base_command(repo.path())
         .arg("doctor")
         .arg("--instance")
         .arg(alias)
@@ -1128,12 +1124,19 @@ async fn doctor_json_reports_failure_with_attached_data() {
         .find(|check| check["name"] == "token")
         .expect("token check");
     assert_eq!(token_check["status"], "fail");
-    assert!(
-        token_check["detail"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("No token configured")
-    );
+    let detail = token_check["detail"].as_str().unwrap_or_default();
+    // Test runs on Linux have no reachable keyring (see base_command), so the
+    // token cannot be looked up rather than being absent.
+    if cfg!(target_os = "linux") {
+        assert!(detail.contains("Failed to read token"), "detail: {detail}");
+        let suggestion = token_check["suggestion"].as_str().unwrap_or_default();
+        assert!(
+            suggestion.contains("N8NC_TOKEN_DOCTOR_MISSING_TOKEN_ALIAS_7F5A1C"),
+            "suggestion: {suggestion}"
+        );
+    } else {
+        assert!(detail.contains("No token configured"), "detail: {detail}");
+    }
     let api_check = checks
         .iter()
         .find(|check| check["name"] == "api")
@@ -3701,6 +3704,10 @@ async fn auth_test_json_fails_when_api_returns_unauthorized() {
     assert!(envelope["error"]["kind"].as_str().is_some());
 }
 
+// Without a reachable keyring the store cannot tell absent from present, so
+// "missing" is only observable where a keyring answers; the macOS keychain
+// always does.
+#[cfg(target_os = "macos")]
 #[tokio::test]
 async fn auth_list_json_reports_token_missing_when_no_env_var_set() {
     let repo = tempdir().expect("tempdir");
@@ -3746,9 +3753,15 @@ async fn auth_list_json_reports_token_source_as_env() {
     assert_eq!(envelope["ok"], true);
     assert_eq!(envelope["data"]["instances"][0]["alias"], "mock");
     assert_eq!(envelope["data"]["instances"][0]["token_source"], "env");
+    // Test runs on Linux have no reachable keyring (see base_command).
+    let unset = if cfg!(target_os = "linux") {
+        "unavailable"
+    } else {
+        "missing"
+    };
     assert_eq!(
         envelope["data"]["instances"][0]["session_cookie_source"],
-        "missing"
+        unset
     );
     assert_eq!(envelope["data"]["instances"][0]["session_ready"], false);
 }
@@ -7656,4 +7669,191 @@ async fn rest_session_requests_do_not_follow_cross_origin_redirects_with_the_ses
             .collect::<Vec<_>>()
     );
     assert!(!output.status.success(), "a refused redirect must fail");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn auth_list_reports_an_unreachable_keyring_as_unavailable() {
+    let repo = tempdir().expect("tempdir");
+    write_repo(repo.path(), "https://example.test");
+
+    let output = base_command(repo.path())
+        .env_remove("N8NC_TOKEN_MOCK")
+        .arg("auth")
+        .arg("list")
+        .output()
+        .expect("run auth list without a keyring");
+
+    assert!(output.status.success());
+    let envelope = parse_json(&output.stdout);
+    let instance = &envelope["data"]["instances"][0];
+    assert_eq!(instance["token_source"], "unavailable");
+    assert_eq!(instance["session_cookie_source"], "unavailable");
+    assert_eq!(instance["browser_id_source"], "unavailable");
+    assert_eq!(instance["session_ready"], false);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn auth_add_without_a_reachable_keyring_suggests_the_env_var() {
+    let repo = tempdir().expect("tempdir");
+    write_repo(repo.path(), "https://example.test");
+
+    let output = base_command(repo.path())
+        .arg("auth")
+        .arg("add")
+        .arg("mock")
+        .arg("--token")
+        .arg("secret-token")
+        .output()
+        .expect("run auth add without a keyring");
+
+    assert!(
+        !output.status.success(),
+        "storing must fail, not be dropped"
+    );
+    let envelope = parse_json(&output.stderr);
+    assert_eq!(envelope["error"]["kind"], "auth");
+    let hint = envelope["error"]["hint"].as_str().unwrap_or_default();
+    assert!(hint.contains("N8NC_TOKEN_MOCK"), "hint: {hint}");
+}
+
+/// Puts a fake `security` first on PATH that records its arguments and exits
+/// with `exit_code` (36 is what `security` returns for a locked keychain,
+/// errSecInteractionNotAllowed). Returns the PATH value and the log file.
+#[cfg(target_os = "macos")]
+fn fake_security(dir: &Path, exit_code: i32) -> (String, PathBuf) {
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).expect("create fake bin dir");
+    let log = dir.join("security.log");
+    let script = bin.join("security");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\necho 'User interaction is not allowed.' >&2\nexit {exit_code}\n",
+            log.display()
+        ),
+    )
+    .expect("write fake security");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod fake security");
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    (path, log)
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_locked_macos_keychain_is_reported_as_unavailable_with_the_env_var() {
+    let repo = tempdir().expect("tempdir");
+    write_repo(repo.path(), "https://example.test");
+    let (search_path, _log) = fake_security(repo.path(), 36);
+
+    let output = common::keyless_command(repo.path())
+        .env("PATH", &search_path)
+        .arg("ls")
+        .arg("--instance")
+        .arg("mock")
+        .output()
+        .expect("run ls with a locked keychain");
+    assert_eq!(output.status.code(), Some(4));
+    let envelope = parse_json(&output.stderr);
+    assert_eq!(envelope["error"]["kind"], "auth");
+    let hint = envelope["error"]["hint"].as_str().unwrap_or_default();
+    assert!(hint.contains("N8NC_TOKEN_MOCK"), "hint: {hint}");
+
+    let output = common::keyless_command(repo.path())
+        .env("PATH", &search_path)
+        .arg("auth")
+        .arg("list")
+        .output()
+        .expect("run auth list with a locked keychain");
+    assert!(output.status.success());
+    let instance = &parse_json(&output.stdout)["data"]["instances"][0];
+    assert_eq!(instance["token_source"], "unavailable");
+    assert_eq!(instance["session_cookie_source"], "unavailable");
+    assert_eq!(instance["session_ready"], false);
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_locked_macos_keychain_leaves_session_auth_unconfigured() {
+    let server = MockServer::start().await;
+    let repo = tempdir().expect("tempdir");
+    write_repo(repo.path(), &server.uri());
+    let (search_path, _log) = fake_security(repo.path(), 36);
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/credentials"))
+        .respond_with(ResponseTemplate::new(405).set_body_json(json!({
+            "message": "GET method not allowed"
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/workflows"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": []})))
+        .mount(&server)
+        .await;
+
+    let output = base_command(repo.path())
+        .env("PATH", &search_path)
+        .arg("credential")
+        .arg("ls")
+        .arg("--instance")
+        .arg("mock")
+        .output()
+        .expect("run credential ls with a locked keychain");
+
+    assert!(
+        output.status.success(),
+        "the fallback must not abort on the keychain: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let envelope = parse_json(&output.stdout);
+    assert_eq!(envelope["data"]["resolved_source"], "workflow_references");
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn credential_ls_from_the_public_api_never_reads_the_session_from_the_keychain() {
+    let server = MockServer::start().await;
+    let repo = tempdir().expect("tempdir");
+    write_repo(repo.path(), &server.uri());
+    let (search_path, log) = fake_security(repo.path(), 36);
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/credentials"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": []})))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/workflows"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": []})))
+        .mount(&server)
+        .await;
+
+    let output = base_command(repo.path())
+        .env("PATH", &search_path)
+        .arg("credential")
+        .arg("ls")
+        .arg("--instance")
+        .arg("mock")
+        .arg("--source")
+        .arg("public")
+        .output()
+        .expect("run credential ls");
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let calls = fs::read_to_string(&log).unwrap_or_default();
+    assert!(
+        calls.is_empty(),
+        "the keychain was read for a public-API listing: {calls}"
+    );
 }

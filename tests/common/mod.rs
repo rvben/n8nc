@@ -3,13 +3,23 @@ use std::{fs, path::Path};
 use assert_cmd::Command;
 use serde_json::{Value, json};
 
-pub fn base_command(repo_root: &Path) -> Command {
+/// The binary in JSON mode for `repo_root`, with no token configured.
+pub fn keyless_command(repo_root: &Path) -> Command {
     let mut command = Command::cargo_bin("n8nc").expect("n8nc binary");
+    command.arg("--json").arg("--repo-root").arg(repo_root);
+    // Point the Secret Service client at a session bus that does not exist,
+    // as on WSL and headless Linux, so tests never touch a real keyring.
+    #[cfg(target_os = "linux")]
+    command.env(
+        "DBUS_SESSION_BUS_ADDRESS",
+        format!("unix:path={}", repo_root.join("no-session-bus").display()),
+    );
     command
-        .arg("--json")
-        .arg("--repo-root")
-        .arg(repo_root)
-        .env("N8NC_TOKEN_MOCK", "test-token");
+}
+
+pub fn base_command(repo_root: &Path) -> Command {
+    let mut command = keyless_command(repo_root);
+    command.env("N8NC_TOKEN_MOCK", "test-token");
     command
 }
 

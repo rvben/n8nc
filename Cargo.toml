@@ -18,7 +18,6 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock", "s
 clap = { version = "4.6.9", features = ["derive", "wrap_help"] }
 clap_complete = "4.6.12"
 owo-colors = "4"
-keyring = "3.6.3"
 reqwest = { version = "0.12.24", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
@@ -28,6 +27,12 @@ thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
 toml = "0.8.23"
 walkdir = "2.5.1"
+
+# macOS uses the `security` CLI (src/auth.rs). On other targets these features
+# give keyring a persistent store; without them it falls back to an in-memory
+# mock.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+keyring = { version = "3.6.3", features = ["windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
 
 [dev-dependencies]
 assert_cmd = "2.2.2"
