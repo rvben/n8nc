@@ -10,7 +10,12 @@ use crate::{config::InstanceConfig, error::AppError};
 #[derive(Debug, Clone)]
 pub struct ApiClient {
     command: &'static str,
+    /// Carries n8n credentials (API key, session cookie, browser id), so it
+    /// follows redirects only within the same origin.
     client: reqwest::Client,
+    /// Sends webhook requests, which carry only caller-supplied headers and
+    /// keep reqwest's default redirect handling.
+    webhook_client: reqwest::Client,
     base_url: Url,
     api_base: Url,
     token: String,
@@ -77,6 +82,67 @@ fn page_size(max_results: Option<usize>, client_side_filter: bool) -> u16 {
     }
 }
 
+/// Formats a request error with its causes: reqwest's own message ("error
+/// following redirect", "error sending request") omits the reason.
+fn with_causes(err: &reqwest::Error) -> String {
+    let mut message = err.to_string();
+    let mut source = std::error::Error::source(err);
+    while let Some(cause) = source {
+        let text = cause.to_string();
+        if !message.contains(&text) {
+            message.push_str(": ");
+            message.push_str(&text);
+        }
+        source = cause.source();
+    }
+    message
+}
+
+/// Redirects a credentialed request may follow before giving up; reqwest's
+/// default limit.
+const MAX_REDIRECTS: usize = 10;
+
+/// Explains why a credentialed request must not follow a redirect from
+/// `previous` to `target`, or returns `None` when both share scheme, host and
+/// port. On a cross-host hop reqwest strips `Authorization` and `Cookie` but
+/// forwards custom headers such as `X-N8N-API-KEY` and `browser-id`, so
+/// following one would hand the credentials to another server.
+fn cross_origin_refusal(previous: &Url, target: &Url) -> Option<String> {
+    let destination = target.origin().ascii_serialization();
+    if previous.origin() == target.origin() {
+        None
+    } else if previous.scheme() == "https" && target.scheme() != "https" {
+        Some(format!(
+            "refusing to follow a redirect from HTTPS to {destination}: \
+             n8n credentials are never sent without TLS"
+        ))
+    } else {
+        Some(format!(
+            "refusing to follow a redirect to another origin ({destination}) with n8n \
+             credentials; if the instance has moved, confirm its new address before \
+             changing the configured base_url"
+        ))
+    }
+}
+
+/// Follows a redirect only when it keeps the scheme, host and port of the
+/// previous request.
+fn same_origin_redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        let previous = attempt.previous();
+        if previous.len() > MAX_REDIRECTS {
+            return attempt.error("too many redirects");
+        }
+        match previous
+            .last()
+            .and_then(|last| cross_origin_refusal(last, attempt.url()))
+        {
+            Some(reason) => attempt.error(reason),
+            None => attempt.follow(),
+        }
+    })
+}
+
 impl ApiClient {
     pub fn new(
         command: &'static str,
@@ -101,16 +167,22 @@ impl ApiClient {
             })?
             .extend(["api", &format!("v{version}")]);
 
+        let build_error =
+            |err| AppError::network(command, format!("Failed to build HTTP client: {err}"));
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
+            .redirect(same_origin_redirects())
             .build()
-            .map_err(|err| {
-                AppError::network(command, format!("Failed to build HTTP client: {err}"))
-            })?;
+            .map_err(build_error)?;
+        let webhook_client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(build_error)?;
 
         Ok(Self {
             command,
             client,
+            webhook_client,
             base_url,
             api_base,
             token,
@@ -689,7 +761,7 @@ impl ApiClient {
         let has_content_type = headers
             .iter()
             .any(|(key, _)| key.eq_ignore_ascii_case("content-type"));
-        let mut request = self.client.request(method, url);
+        let mut request = self.webhook_client.request(method, url);
         for (key, value) in headers {
             request = request.header(key, value);
         }
@@ -701,7 +773,10 @@ impl ApiClient {
         }
 
         let response = request.send().await.map_err(|err| {
-            AppError::network(self.command, format!("Webhook request failed: {err}"))
+            AppError::network(
+                self.command,
+                format!("Webhook request failed: {}", with_causes(&err)),
+            )
         })?;
 
         let status = response.status();
@@ -719,7 +794,7 @@ impl ApiClient {
         let bytes = response.bytes().await.map_err(|err| {
             AppError::network(
                 self.command,
-                format!("Failed to read webhook response: {err}"),
+                format!("Failed to read webhook response: {}", with_causes(&err)),
             )
         })?;
         let body = parse_body(bytes.as_ref());
@@ -794,11 +869,17 @@ impl ApiClient {
         }
 
         let response = request.send().await.map_err(|err| {
-            AppError::network(self.command, format!("Request to n8n failed: {err}"))
+            AppError::network(
+                self.command,
+                format!("Request to n8n failed: {}", with_causes(&err)),
+            )
         })?;
         let status = response.status();
         let body = response.text().await.map_err(|err| {
-            AppError::network(self.command, format!("Failed to read n8n response: {err}"))
+            AppError::network(
+                self.command,
+                format!("Failed to read n8n response: {}", with_causes(&err)),
+            )
         })?;
 
         if status == StatusCode::NOT_FOUND {
@@ -863,14 +944,20 @@ impl ApiClient {
         let response = request.send().await.map_err(|err| {
             AppError::network(
                 self.command,
-                format!("Request to n8n internal REST API failed: {err}"),
+                format!(
+                    "Request to n8n internal REST API failed: {}",
+                    with_causes(&err)
+                ),
             )
         })?;
         let status = response.status();
         let body = response.text().await.map_err(|err| {
             AppError::network(
                 self.command,
-                format!("Failed to read n8n internal REST response: {err}"),
+                format!(
+                    "Failed to read n8n internal REST response: {}",
+                    with_causes(&err)
+                ),
             )
         })?;
 
@@ -1103,6 +1190,43 @@ mod tests {
     };
 
     use crate::config::InstanceConfig;
+
+    fn refusal(previous: &str, target: &str) -> Option<String> {
+        super::cross_origin_refusal(
+            &reqwest::Url::parse(previous).expect("previous url"),
+            &reqwest::Url::parse(target).expect("target url"),
+        )
+    }
+
+    #[test]
+    fn credentialed_redirects_stay_within_the_origin() {
+        assert_eq!(
+            refusal(
+                "https://n8n.example/api/v1/a",
+                "https://n8n.example/api/v1/b?x=1"
+            ),
+            None
+        );
+        for target in [
+            "https://n8n.example:8443/api/v1/a",
+            "https://other.example/api/v1/a",
+            "http://n8n.example/api/v1/a",
+        ] {
+            assert!(
+                refusal("https://n8n.example/api/v1/a", target).is_some(),
+                "{target} must be refused"
+            );
+        }
+        assert!(refusal("http://n8n.example/a", "https://n8n.example/a").is_some());
+    }
+
+    #[test]
+    fn a_downgrade_to_http_is_never_suggested_as_the_new_base_url() {
+        let message = refusal("https://n8n.example/a", "http://n8n.example/a")
+            .expect("a downgrade is refused");
+        assert!(message.contains("without TLS"), "{message}");
+        assert!(!message.contains("base_url"), "{message}");
+    }
 
     use super::{
         ApiClient, ExecutionListOptions, ListOptions, append_capped_values,

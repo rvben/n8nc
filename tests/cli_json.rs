@@ -7521,3 +7521,139 @@ async fn workflow_execute_treats_a_finished_run_without_status_as_a_success() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[tokio::test]
+async fn api_requests_do_not_follow_cross_origin_redirects_with_the_api_key() {
+    let server = MockServer::start().await;
+    let elsewhere = MockServer::start().await;
+    let repo = tempdir().expect("tempdir");
+    write_repo(repo.path(), &server.uri());
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/workflows"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("Location", format!("{}/api/v1/workflows", elsewhere.uri())),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": []})))
+        .mount(&elsewhere)
+        .await;
+
+    let output = base_command(repo.path())
+        .arg("ls")
+        .arg("--instance")
+        .arg("mock")
+        .output()
+        .expect("run ls");
+
+    let leaked = elsewhere
+        .received_requests()
+        .await
+        .expect("request recording")
+        .iter()
+        .filter(|request| request.headers.contains_key("x-n8n-api-key"))
+        .count();
+    assert_eq!(leaked, 0, "the API key was sent to another origin");
+    assert!(!output.status.success(), "a refused redirect must fail");
+    let envelope = parse_json(&output.stderr);
+    assert_eq!(envelope["error"]["kind"], "network");
+    let message = envelope["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("another origin"),
+        "error should explain the refused redirect: {message}"
+    );
+}
+
+#[tokio::test]
+async fn api_requests_follow_same_origin_redirects() {
+    let server = MockServer::start().await;
+    let repo = tempdir().expect("tempdir");
+    write_repo(repo.path(), &server.uri());
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/workflows"))
+        .and(MissingQueryParam("moved"))
+        .respond_with(ResponseTemplate::new(302).insert_header(
+            "Location",
+            format!("{}/api/v1/workflows?moved=1", server.uri()),
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/workflows"))
+        .and(query_param("moved", "1"))
+        .and(header("x-n8n-api-key", "test-token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{"id": "wf-1", "name": "Alpha"}]
+        })))
+        .mount(&server)
+        .await;
+
+    let output = base_command(repo.path())
+        .arg("ls")
+        .arg("--instance")
+        .arg("mock")
+        .output()
+        .expect("run ls");
+
+    assert!(
+        output.status.success(),
+        "same-origin redirect should be followed: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let envelope = parse_json(&output.stdout);
+    assert_eq!(envelope["data"]["items"][0]["id"], "wf-1");
+}
+
+#[tokio::test]
+async fn rest_session_requests_do_not_follow_cross_origin_redirects_with_the_session() {
+    let server = MockServer::start().await;
+    let elsewhere = MockServer::start().await;
+    let repo = tempdir().expect("tempdir");
+    write_repo(repo.path(), &server.uri());
+
+    Mock::given(method("GET"))
+        .and(path("/rest/credentials"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("Location", format!("{}/rest/credentials", elsewhere.uri())),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": []})))
+        .mount(&elsewhere)
+        .await;
+
+    let output = base_command(repo.path())
+        .env(
+            "N8NC_SESSION_COOKIE_MOCK",
+            rest_session_cookie("browser-123"),
+        )
+        .env("N8NC_BROWSER_ID_MOCK", "browser-123")
+        .arg("credential")
+        .arg("ls")
+        .arg("--instance")
+        .arg("mock")
+        .arg("--source")
+        .arg("rest-session")
+        .output()
+        .expect("run credential ls");
+
+    let received = elsewhere
+        .received_requests()
+        .await
+        .expect("request recording");
+    assert!(
+        received.is_empty(),
+        "the browser session was sent to another origin: {:?}",
+        received
+            .iter()
+            .map(|request| request.headers.keys().cloned().collect::<Vec<_>>())
+            .collect::<Vec<_>>()
+    );
+    assert!(!output.status.success(), "a refused redirect must fail");
+}
