@@ -143,6 +143,23 @@ fn same_origin_redirects() -> reqwest::redirect::Policy {
     })
 }
 
+/// Follows same-origin redirects and stops at a cross-origin one, returning
+/// the redirect response itself. A trigger carries caller-supplied headers
+/// (often a webhook secret) and a query string that reqwest would forward,
+/// the latter in `Referer`, so the request never leaves the webhook's origin.
+fn webhook_redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        let previous = attempt.previous();
+        if previous.len() > MAX_REDIRECTS {
+            return attempt.error("too many redirects");
+        }
+        match previous.last() {
+            Some(last) if last.origin() != attempt.url().origin() => attempt.stop(),
+            _ => attempt.follow(),
+        }
+    })
+}
+
 impl ApiClient {
     pub fn new(
         command: &'static str,
@@ -176,6 +193,7 @@ impl ApiClient {
             .map_err(build_error)?;
         let webhook_client = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
+            .redirect(webhook_redirects())
             .build()
             .map_err(build_error)?;
 
@@ -799,7 +817,9 @@ impl ApiClient {
         })?;
         let body = parse_body(bytes.as_ref());
 
-        if !status.is_success() {
+        // A redirect that stopped at another origin is the webhook's own
+        // response (n8n's Respond to Webhook node can answer with one).
+        if !status.is_success() && !status.is_redirection() {
             let mut error = AppError::api(
                 self.command,
                 format!("trigger.http_{}", status.as_u16()),

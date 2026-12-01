@@ -7671,6 +7671,96 @@ async fn rest_session_requests_do_not_follow_cross_origin_redirects_with_the_ses
     assert!(!output.status.success(), "a refused redirect must fail");
 }
 
+#[tokio::test]
+async fn trigger_stops_at_a_cross_origin_redirect_and_reports_it() {
+    let server = MockServer::start().await;
+    let elsewhere = MockServer::start().await;
+    let repo = tempdir().expect("tempdir");
+    write_repo(repo.path(), &server.uri());
+    let landing = format!("{}/landing", elsewhere.uri());
+
+    Mock::given(method("POST"))
+        .and(path("/webhook/hook"))
+        .and(header("x-api-key", "webhook-secret"))
+        .respond_with(ResponseTemplate::new(303).insert_header("Location", landing.as_str()))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"reached": true})))
+        .mount(&elsewhere)
+        .await;
+
+    let output = base_command(repo.path())
+        .arg("trigger")
+        .arg("--instance")
+        .arg("mock")
+        .arg("/webhook/hook")
+        .arg("--header")
+        .arg("X-API-Key: webhook-secret")
+        .arg("--query")
+        .arg("token=query-secret")
+        .output()
+        .expect("run trigger");
+
+    let received = elsewhere
+        .received_requests()
+        .await
+        .expect("request recording");
+    assert!(
+        received.is_empty(),
+        "the trigger followed a redirect to another origin: {received:?}"
+    );
+    assert!(
+        output.status.success(),
+        "the webhook's redirect is its response: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let envelope = parse_json(&output.stdout);
+    assert_eq!(envelope["data"]["status"], 303);
+    assert_eq!(envelope["data"]["headers"]["location"], landing);
+}
+
+#[tokio::test]
+async fn trigger_follows_same_origin_redirects() {
+    let server = MockServer::start().await;
+    let repo = tempdir().expect("tempdir");
+    write_repo(repo.path(), &server.uri());
+
+    Mock::given(method("POST"))
+        .and(path("/webhook/old"))
+        .respond_with(
+            ResponseTemplate::new(307)
+                .insert_header("Location", format!("{}/webhook/new", server.uri())),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/webhook/new"))
+        .and(header("x-api-key", "webhook-secret"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"moved": true})))
+        .mount(&server)
+        .await;
+
+    let output = base_command(repo.path())
+        .arg("trigger")
+        .arg("--instance")
+        .arg("mock")
+        .arg("/webhook/old")
+        .arg("--header")
+        .arg("X-API-Key: webhook-secret")
+        .output()
+        .expect("run trigger");
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let envelope = parse_json(&output.stdout);
+    assert_eq!(envelope["data"]["status"], 200);
+    assert_eq!(envelope["data"]["body"]["moved"], true);
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn auth_list_reports_an_unreachable_keyring_as_unavailable() {
