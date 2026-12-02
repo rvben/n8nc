@@ -1439,7 +1439,7 @@ dependencies = [
 
 [[package]]
 name = "n8nc"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "assert_cmd",
  "base64",

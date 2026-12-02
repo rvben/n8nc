@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.5.5](https://github.com/rvben/n8nc/compare/v0.5.4...v0.5.5) - 2026-12-02
+
+### Breaking Changes
+
+- **auth**: key stored secrets by server URL and keep them off the command line ([57540f1](https://github.com/rvben/n8nc/commit/57540f1648d86ef33fe1f14bba5f8bb2aa3b594e))
+
+### Fixed
+
+- **trigger**: keep relative webhook targets beneath the instance path ([ffd3e2f](https://github.com/rvben/n8nc/commit/ffd3e2f6c89e616a35c8b013114d8d662df8f2c6))
+- **trigger**: stop at cross-origin redirects instead of forwarding webhook headers ([e45cef9](https://github.com/rvben/n8nc/commit/e45cef97eabdd0e521e4afad47733790d894212a))
+- **auth**: keep credentials in the OS keyring on Linux and Windows ([dddaaed](https://github.com/rvben/n8nc/commit/dddaaedf10d30d460da0c7f948f900672d39fe0e))
+- **api**: stop sending credentials across origins on redirects ([a709258](https://github.com/rvben/n8nc/commit/a709258b9aec36a8ad2f1ba23bfd820d2d292c6e))
+
 ## [0.5.4](https://github.com/rvben/n8nc/compare/v0.5.3...v0.5.4) - 2026-09-27
 
 ### Fixed
