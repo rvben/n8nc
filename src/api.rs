@@ -185,6 +185,71 @@ pub fn parse_base_url(command: &'static str, base_url: &str) -> Result<Url, AppE
     Ok(url)
 }
 
+/// Resolves a non-URL trigger target on the instance's origin. A target
+/// starting with `/`, such as `/team/webhook/<path>`, names a path on that
+/// origin as written; any other, such as `webhook/<path>`, resolves beneath
+/// the base URL's path. `parse_base_url` trims the path's trailing slash,
+/// and a plain `Url::join` would then replace its last segment: `/team`
+/// joined with `webhook/x` gives `/webhook/x` instead of `/team/webhook/x`.
+///
+/// `Url::join` reads `//host/x` and `\\host/x` as another host and
+/// `http:host/x` as another URL, which would send the request, with its
+/// headers and body, somewhere the user did not name. Leading slashes and
+/// backslashes collapse to one `/`, and a target that still leaves the
+/// instance's origin is refused: another host takes a full URL. The base
+/// URL stays out of the errors: it can carry a password or an API key.
+fn resolve_under_base(command: &'static str, base: &Url, target: &str) -> Result<Url, AppError> {
+    let resolved = if target.starts_with(['/', '\\']) {
+        base.join(&format!("/{}", target.trim_start_matches(['/', '\\'])))
+    } else {
+        let mut directory = base.clone();
+        if !directory.path().ends_with('/') {
+            let path = format!("{}/", directory.path());
+            directory.set_path(&path);
+        }
+        directory.join(target)
+    }
+    .map_err(|err| {
+        AppError::usage(
+            command,
+            format!(
+                "Failed to resolve trigger target `{target}` against the configured base URL: {err}"
+            ),
+        )
+    })?;
+    if resolved.origin() != base.origin() {
+        return Err(AppError::usage(
+            command,
+            format!("Trigger target `{target}` does not name a path on the instance."),
+        )
+        .with_suggestion("To call another host, pass its full `https://` URL."));
+    }
+    Ok(resolved)
+}
+
+/// The URL `n8nc trigger` calls for `target`: a full `http(s)://` URL as
+/// given, a `/`-rooted path on the instance's origin, and any other target
+/// beneath the instance's base URL.
+pub(crate) fn trigger_url(
+    command: &'static str,
+    base: &Url,
+    target: &str,
+) -> Result<Url, AppError> {
+    // URL schemes are case-insensitive: `HTTPS://host/x` is a full URL too.
+    let full_url = ["http://", "https://"].iter().any(|scheme| {
+        target
+            .get(..scheme.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(scheme))
+    });
+    if full_url {
+        Url::parse(target).map_err(|err| {
+            AppError::usage(command, format!("Invalid trigger URL `{target}`: {err}"))
+        })
+    } else {
+        resolve_under_base(command, base, target)
+    }
+}
+
 impl ApiClient {
     pub fn new(
         command: &'static str,
@@ -775,26 +840,7 @@ impl ApiClient {
             )
         })?;
 
-        let mut url = if target.starts_with("http://") || target.starts_with("https://") {
-            Url::parse(target).map_err(|err| {
-                AppError::usage(
-                    self.command,
-                    format!("Invalid trigger URL `{target}`: {err}"),
-                )
-            })?
-        } else {
-            self.base_url
-                .join(target.trim_start_matches('/'))
-                .map_err(|err| {
-                    AppError::usage(
-                        self.command,
-                        format!(
-                            "Failed to resolve trigger target `{target}` against {}: {err}",
-                            self.base_url
-                        ),
-                    )
-                })?
-        };
+        let mut url = trigger_url(self.command, &self.base_url, target)?;
 
         for (key, value) in query {
             url.query_pairs_mut().append_pair(key, value);
@@ -845,7 +891,7 @@ impl ApiClient {
         // A redirect that stopped at another origin is the webhook's own
         // response (n8n's Respond to Webhook node can answer with one).
         if !status.is_success() && !status.is_redirection() {
-            let mut error = AppError::api(
+            return Err(AppError::api(
                 self.command,
                 format!("trigger.http_{}", status.as_u16()),
                 format_trigger_http_error(status, &request_path, &body),
@@ -854,11 +900,7 @@ impl ApiClient {
                 "status": status.as_u16(),
                 "headers": headers,
                 "body": body,
-            }));
-            if let Some(suggestion) = trigger_error_suggestion(status, &request_path) {
-                error = error.with_suggestion(suggestion);
-            }
-            return Err(error);
+            })));
         }
 
         Ok(TriggerResponse {
@@ -1090,23 +1132,6 @@ fn summarize_trigger_body(body: &Value) -> String {
     }
 }
 
-fn trigger_error_suggestion(status: StatusCode, path: &str) -> Option<&'static str> {
-    if status != StatusCode::NOT_FOUND {
-        return None;
-    }
-    if path.starts_with("/webhook-test/") {
-        return Some(
-            "Test webhook URLs only work while the workflow is listening in test mode in n8n.",
-        );
-    }
-    if path.starts_with("/webhook/") {
-        return Some(
-            "Production webhook 404s usually mean the path is wrong, the workflow is inactive, or n8n has not registered the webhook yet.",
-        );
-    }
-    None
-}
-
 /// Mirrors [`append_matching_executions`]: `None` when the page was consumed,
 /// `Some(more_in_page)` when `max_results` cut the walk short.
 fn append_matching_workflows(
@@ -1308,6 +1333,88 @@ mod tests {
         assert_eq!(url.query(), Some("tenant=team/"));
         let root = super::parse_base_url("test", "https://n8n.example.com/").unwrap();
         assert_eq!(root.as_str(), "https://n8n.example.com/");
+    }
+
+    #[test]
+    fn trigger_targets_resolve_like_links_against_the_instance() {
+        for (base_url, expected) in [
+            (
+                "https://n8n.example.com",
+                "https://n8n.example.com/webhook/review",
+            ),
+            (
+                "https://n8n.example.com/",
+                "https://n8n.example.com/webhook/review",
+            ),
+            (
+                "https://n8n.example.com/team",
+                "https://n8n.example.com/team/webhook/review",
+            ),
+            (
+                "https://n8n.example.com/team/",
+                "https://n8n.example.com/team/webhook/review",
+            ),
+            (
+                "https://n8n.example.com/team/?tenant=one",
+                "https://n8n.example.com/team/webhook/review",
+            ),
+        ] {
+            let base = super::parse_base_url("test", base_url).unwrap();
+            assert_eq!(
+                super::trigger_url("test", &base, "webhook/review")
+                    .unwrap()
+                    .as_str(),
+                expected,
+                "{base_url}"
+            );
+            // Extra leading slashes or backslashes never reach another host.
+            for target in [
+                "//other.example.com/webhook/review",
+                "\\\\other.example.com/webhook/review",
+                "/\\other.example.com/webhook/review",
+            ] {
+                assert_eq!(
+                    super::trigger_url("test", &base, target).unwrap().as_str(),
+                    "https://n8n.example.com/other.example.com/webhook/review",
+                    "{base_url} + {target}"
+                );
+            }
+            for target in [
+                "HTTPS://other.example.com/webhook/review",
+                "Http://other.example.com/webhook/review",
+            ] {
+                assert_eq!(
+                    super::trigger_url("test", &base, target)
+                        .unwrap()
+                        .host_str(),
+                    Some("other.example.com"),
+                    "{base_url} + {target}"
+                );
+            }
+            for target in ["http:other.example.com/webhook/review", "ftp:review"] {
+                let err = super::trigger_url("test", &base, target).unwrap_err();
+                assert!(
+                    err.message.contains("does not name a path on the instance"),
+                    "{base_url} + {target}: {}",
+                    err.message
+                );
+            }
+            // A `/`-rooted target is a path on the origin, prefix included:
+            // the instance prefix is never added a second time.
+            for (target, expected) in [
+                (
+                    "/team/webhook/review",
+                    "https://n8n.example.com/team/webhook/review",
+                ),
+                ("/webhook/review", "https://n8n.example.com/webhook/review"),
+            ] {
+                assert_eq!(
+                    super::trigger_url("test", &base, target).unwrap().as_str(),
+                    expected,
+                    "{base_url} + {target}"
+                );
+            }
+        }
     }
 
     #[test]

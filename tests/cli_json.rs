@@ -3073,6 +3073,57 @@ async fn trigger_json_404_includes_webhook_guidance() {
     );
 }
 
+// An instance served under a path has its webhooks beneath it, and a 404
+// there gets the same guidance as one at the root.
+#[tokio::test]
+async fn trigger_404_guidance_applies_beneath_an_instance_path() {
+    let server = MockServer::start().await;
+    let repo = tempdir().expect("tempdir");
+    write_repo(repo.path(), &format!("{}/team/", server.uri()));
+
+    for (target, request_path, guidance) in [
+        (
+            "webhook-test/orders/new",
+            "/team/webhook-test/orders/new",
+            "test mode",
+        ),
+        (
+            "webhook/orders/new",
+            "/team/webhook/orders/new",
+            "workflow show",
+        ),
+        // A `/`-rooted target already names the prefix; it is not doubled.
+        (
+            "/team/webhook/orders/new",
+            "/team/webhook/orders/new",
+            "workflow show",
+        ),
+    ] {
+        Mock::given(method("POST"))
+            .and(path(request_path))
+            .respond_with(
+                ResponseTemplate::new(404).set_body_json(json!({"message": "not registered"})),
+            )
+            .mount(&server)
+            .await;
+
+        let output = base_command(repo.path())
+            .arg("trigger")
+            .arg("--instance")
+            .arg("mock")
+            .arg(target)
+            .output()
+            .expect("run trigger");
+
+        assert_eq!(output.status.code(), Some(6), "{target}");
+        let envelope = parse_json(&output.stderr);
+        let message = envelope["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains(request_path), "{target}: {message}");
+        let hint = envelope["error"]["hint"].as_str().unwrap_or_default();
+        assert!(hint.contains(guidance), "{target}: {hint}");
+    }
+}
+
 #[tokio::test]
 async fn trigger_json_defaults_content_type_for_json_data() {
     let server = MockServer::start().await;

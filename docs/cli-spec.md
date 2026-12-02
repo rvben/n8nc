@@ -683,7 +683,7 @@ The current answer is:
 `trigger` supports:
 
 - full URLs
-- instance-relative paths
+- instance-relative paths, which always stay on the instance's host: extra leading slashes or backslashes collapse to one, and a target that would still name another host or scheme is refused (another host takes a full URL)
 - custom method
 - repeated `--header key:value`
 - repeated `--query key=value`
@@ -696,6 +696,7 @@ Webhook-specific error handling:
 - non-2xx responses include the resolved request path and a summarized response body in the error message
 - `404` responses for `/webhook-test/...` explain that test listeners must be active in the n8n editor
 - `404` responses for `/webhook/...` explain that the path may be wrong, the workflow may be inactive, or n8n may not have registered the webhook yet
+- on an instance served under a path, such as `https://host/team/`, a target without a leading `/` resolves beneath it (`webhook/x` calls `/team/webhook/x`), a target with one is a path on the host as written (`/team/webhook/x` calls `/team/webhook/x`), and those `404` hints apply to the webhook paths beneath it
 
 This avoids pretending there is a stable public “run workflow by ID” endpoint when that has not been verified in the implementation.
 
