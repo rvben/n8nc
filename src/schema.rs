@@ -217,10 +217,12 @@ fn output_fields_for(path: &str) -> Vec<Value> {
             json!({"name": "alias", "type": "string"}),
             json!({"name": "session_cookie_removed", "type": "boolean"}),
             json!({"name": "browser_id_removed", "type": "boolean"}),
+            json!({"name": "legacy_items", "type": "array"}),
         ],
         "auth remove" => vec![
             json!({"name": "alias", "type": "string"}),
             json!({"name": "removed", "type": "boolean"}),
+            json!({"name": "legacy_items", "type": "array"}),
         ],
         // runs watch emits NDJSON lines; each line has these top-level fields
         "runs watch" => vec![

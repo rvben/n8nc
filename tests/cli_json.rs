@@ -3829,6 +3829,31 @@ async fn init_creates_repo_layout_and_config() {
     );
 }
 
+#[test]
+fn init_keeps_a_query_that_ends_in_a_slash() {
+    let dir = tempdir().expect("tempdir");
+
+    let output = Command::cargo_bin("n8nc")
+        .expect("n8nc binary")
+        .arg("--json")
+        .arg("--repo-root")
+        .arg(dir.path())
+        .arg("init")
+        .arg("--instance")
+        .arg("prod")
+        .arg("--url")
+        .arg("https://example.com/team/?tenant=team/")
+        .output()
+        .expect("run init");
+
+    assert!(output.status.success(), "init failed: {:?}", output);
+    let config = fs::read_to_string(dir.path().join("n8n.toml")).expect("read n8n.toml");
+    assert!(
+        config.contains("base_url = \"https://example.com/team?tenant=team/\""),
+        "{config}"
+    );
+}
+
 #[tokio::test]
 async fn get_json_returns_workflow_data() {
     let server = MockServer::start().await;

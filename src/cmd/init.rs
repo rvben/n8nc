@@ -5,8 +5,8 @@ use owo_colors::OwoColorize;
 use serde_json::json;
 
 use crate::{
-    api::{ApiClient, ListOptions},
-    auth::store_token,
+    api::{ApiClient, ListOptions, parse_base_url},
+    auth::{CredentialScope, store_token},
     cli::InitArgs,
     config::{InstanceConfig, RepoConfig, ensure_gitignore, ensure_repo_layout, save_repo_config},
     error::AppError,
@@ -52,7 +52,8 @@ pub(crate) async fn cmd_init(context: &Context, args: InitArgs) -> Result<(), Ap
         (instance, url) => init_interactive(instance, url, args.token).await?,
     };
 
-    let base_url = url.trim_end_matches('/').to_string();
+    let base_url = config_base_url(&url);
+    parse_base_url("init", &base_url)?;
 
     // Validate credentials if a token was provided.
     if let Some(ref token) = token {
@@ -61,7 +62,10 @@ pub(crate) async fn cmd_init(context: &Context, args: InitArgs) -> Result<(), Ap
 
     // Store the token in the OS keychain.
     if let Some(ref token) = token {
-        store_token(&instance, token)?;
+        store_token(
+            &CredentialScope::new(&instance, &parse_base_url("init", &base_url)?),
+            token,
+        )?;
     }
 
     let mut instances = BTreeMap::new();
@@ -162,6 +166,15 @@ async fn init_interactive(
 
     eprintln!();
     Ok((instance, url, token))
+}
+
+/// The base URL as written to n8n.toml: as typed, with trailing slashes
+/// trimmed from the path only. A query or fragment ending in `/` keeps it,
+/// since the stored token is keyed by the URL `parse_base_url` reads back.
+fn config_base_url(url: &str) -> String {
+    let path_end = url.find(['?', '#']).unwrap_or(url.len());
+    let (head, tail) = url.split_at(path_end);
+    format!("{}{tail}", head.trim_end_matches('/'))
 }
 
 /// Validate credentials by fetching one workflow from the n8n API.
@@ -289,5 +302,39 @@ fn sym_dim(s: &str) -> String {
         s.dimmed().to_string()
     } else {
         s.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::config_base_url;
+    use crate::api::parse_base_url;
+
+    #[test]
+    fn only_the_path_of_the_written_base_url_loses_its_trailing_slashes() {
+        for (typed, written) in [
+            ("https://n8n.example.com/", "https://n8n.example.com"),
+            (
+                "https://n8n.example.com/team//",
+                "https://n8n.example.com/team",
+            ),
+            (
+                "https://n8n.example.com/team/?tenant=team/",
+                "https://n8n.example.com/team?tenant=team/",
+            ),
+            (
+                "https://n8n.example.com/#editor/",
+                "https://n8n.example.com#editor/",
+            ),
+        ] {
+            assert_eq!(config_base_url(typed), written, "{typed}");
+            // The token `init` stores is keyed by this URL, and every later
+            // command reads it back through `parse_base_url`.
+            assert_eq!(
+                parse_base_url("test", written).unwrap(),
+                parse_base_url("test", typed).unwrap(),
+                "{typed}"
+            );
+        }
     }
 }

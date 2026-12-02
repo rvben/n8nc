@@ -132,6 +132,8 @@ Optional browser-session auth (for credential inventory fallback):
 
 The OS keychain is the macOS Keychain, the Windows Credential Manager, or the Secret Service on Linux (GNOME Keyring, KWallet). WSL and headless Linux usually run no Secret Service: set the environment variables there. `n8nc auth list` reports each secret's source as `env`, `keychain`, `missing`, or `unavailable` when the keychain cannot be read.
 
+Keychain entries belong to an instance alias together with its server URL, so the same alias pointing at different servers in different repositories never shares a secret. Entries that n8nc 0.5.4 or earlier saved on macOS record only the alias and are not used: run `n8nc auth add` (and `n8nc auth session add`) again once after upgrading. On macOS, n8nc passes secrets to the `security` tool on its standard input, never on its command line.
+
 ## Workflow execution
 
 `trigger` calls webhook URLs directly. For non-webhook workflows, configure an external backend in `n8n.toml`:

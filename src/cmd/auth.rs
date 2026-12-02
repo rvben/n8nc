@@ -5,10 +5,11 @@ use serde_json::json;
 use crate::{
     api::{ApiClient, ListOptions},
     auth::{
-        browser_id_env_var_name, ensure_alias_exists, is_present, list_auth_statuses,
+        CredentialScope, browser_id_env_var_name, ensure_alias_exists, is_present,
+        legacy_session_cleanup, legacy_token_cleanup, list_auth_statuses,
         read_session_cookie_from_stdin, read_token_from_stdin, remove_browser_id,
         remove_session_cookie, remove_token, resolve_browser_id, resolve_session_cookie,
-        session_cookie_env_var_name, store_browser_id, store_session_cookie, store_token,
+        session_cookie_env_var_name, store_session, store_token, with_legacy_session_note,
     },
     cli::{
         AuthAddArgs, AuthAliasArgs, AuthArgs, AuthCommand, AuthListArgs, AuthSessionAddArgs,
@@ -50,6 +51,7 @@ async fn cmd_auth_session(context: &Context, args: AuthSessionArgs) -> Result<()
 async fn cmd_auth_add(context: &Context, args: AuthAddArgs) -> Result<(), AppError> {
     let repo = load_loaded_repo(context)?;
     let alias = ensure_alias_exists(&repo, &args.alias, "auth")?;
+    let scope = CredentialScope::for_alias(&repo, &alias, "auth")?;
     let token = match (args.token, args.stdin) {
         (Some(token), false) => token,
         (None, true) => read_token_from_stdin()?,
@@ -62,7 +64,7 @@ async fn cmd_auth_add(context: &Context, args: AuthAddArgs) -> Result<(), AppErr
         (Some(_), true) => unreachable!(),
     };
 
-    store_token(&alias, &token)?;
+    store_token(&scope, &token)?;
     if context.json {
         emit_json("auth", &json!({"alias": alias, "stored": true}))
     } else {
@@ -110,6 +112,7 @@ async fn cmd_auth_test(context: &Context, args: AuthAliasArgs) -> Result<(), App
 async fn cmd_auth_session_add(context: &Context, args: AuthSessionAddArgs) -> Result<(), AppError> {
     let repo = load_loaded_repo(context)?;
     let alias = ensure_alias_exists(&repo, &args.alias, "auth")?;
+    let scope = CredentialScope::for_alias(&repo, &alias, "auth")?;
     let session_cookie = match (args.cookie, args.cookie_stdin) {
         (Some(cookie), false) => cookie,
         (None, true) => read_session_cookie_from_stdin()?,
@@ -122,8 +125,7 @@ async fn cmd_auth_session_add(context: &Context, args: AuthSessionAddArgs) -> Re
         (Some(_), true) => unreachable!(),
     };
 
-    store_session_cookie(&alias, &session_cookie)?;
-    store_browser_id(&alias, &args.browser_id)?;
+    store_session(&scope, &session_cookie, &args.browser_id)?;
 
     let data = json!({
         "alias": alias,
@@ -149,16 +151,17 @@ async fn cmd_auth_session_test(context: &Context, args: AuthAliasArgs) -> Result
         repo.config.instances.get(&alias).ok_or_else(|| {
             AppError::config("auth", format!("Unknown instance alias `{alias}`."))
         })?;
-    let session_cookie = resolve_session_cookie(&alias, "auth")?.ok_or_else(|| {
+    let scope = CredentialScope::for_instance(&alias, instance, "auth")?;
+    let session_cookie = resolve_session_cookie(&scope, "auth")?.ok_or_else(|| {
         AppError::auth(
             "auth",
             format!("No session cookie configured for `{alias}`."),
         )
-        .with_suggestion(session_auth_setup_hint(&alias))
+        .with_suggestion(session_auth_setup_hint(&scope))
     })?;
-    let browser_id = resolve_browser_id(&alias, "auth")?.ok_or_else(|| {
+    let browser_id = resolve_browser_id(&scope, "auth")?.ok_or_else(|| {
         AppError::auth("auth", format!("No browser ID configured for `{alias}`."))
-            .with_suggestion(session_auth_setup_hint(&alias))
+            .with_suggestion(session_auth_setup_hint(&scope))
     })?;
     let client = ApiClient::new("auth", instance, "session-probe".to_string())?;
     let credentials = client
@@ -250,11 +253,19 @@ async fn cmd_auth_list(context: &Context, _args: AuthListArgs) -> Result<(), App
 async fn cmd_auth_remove(context: &Context, args: AuthAliasArgs) -> Result<(), AppError> {
     let repo = load_loaded_repo(context)?;
     let alias = ensure_alias_exists(&repo, &args.alias, "auth")?;
-    remove_token(&alias)?;
+    let scope = CredentialScope::for_alias(&repo, &alias, "auth")?;
+    remove_token(&scope)?;
+    let legacy_items = legacy_token_cleanup(&scope);
     if context.json {
-        emit_json("auth", &json!({"alias": alias, "removed": true}))
+        emit_json(
+            "auth",
+            &json!({"alias": alias, "removed": true, "legacy_items": legacy_items}),
+        )
     } else {
         println!("Removed token for `{alias}`.");
+        for item in legacy_items {
+            println!("{item}");
+        }
         Ok(())
     }
 }
@@ -262,8 +273,10 @@ async fn cmd_auth_remove(context: &Context, args: AuthAliasArgs) -> Result<(), A
 async fn cmd_auth_session_remove(context: &Context, args: AuthAliasArgs) -> Result<(), AppError> {
     let repo = load_loaded_repo(context)?;
     let alias = ensure_alias_exists(&repo, &args.alias, "auth")?;
-    remove_session_cookie(&alias)?;
-    remove_browser_id(&alias)?;
+    let scope = CredentialScope::for_alias(&repo, &alias, "auth")?;
+    remove_session_cookie(&scope)?;
+    remove_browser_id(&scope)?;
+    let legacy_items = legacy_session_cleanup(&scope);
     if context.json {
         emit_json(
             "auth",
@@ -271,10 +284,14 @@ async fn cmd_auth_session_remove(context: &Context, args: AuthAliasArgs) -> Resu
                 "alias": alias,
                 "session_cookie_removed": true,
                 "browser_id_removed": true,
+                "legacy_items": legacy_items,
             }),
         )
     } else {
         println!("Removed browser-session auth for `{alias}`.");
+        for item in legacy_items {
+            println!("{item}");
+        }
         Ok(())
     }
 }
@@ -294,10 +311,12 @@ fn auth_session_status_label(row: &AuthListRow) -> String {
     }
 }
 
-pub(crate) fn session_auth_setup_hint(alias: &str) -> String {
-    format!(
+pub(crate) fn session_auth_setup_hint(scope: &CredentialScope) -> String {
+    let alias = scope.alias();
+    let remedy = format!(
         "Run `n8nc auth session add {alias} --cookie <n8n-auth=...> --browser-id <browser-id>` or set {} and {}.",
         session_cookie_env_var_name(alias),
         browser_id_env_var_name(alias)
-    )
+    );
+    with_legacy_session_note(scope, remedy)
 }

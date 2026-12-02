@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use crate::{
     api::ApiClient,
-    auth::{resolve_browser_id, resolve_session_cookie},
+    auth::{CredentialScope, resolve_browser_id, resolve_session_cookie},
     canonical::pretty_json,
     cli::{
         CredentialArgs, CredentialCommand, CredentialListArgs, CredentialSchemaArgs,
@@ -207,6 +207,7 @@ async fn build_credential_list_result(
     client: &ApiClient,
     args: &CredentialListArgs,
 ) -> Result<CredentialListResult, AppError> {
+    let scope = CredentialScope::new(alias, client.base_url());
     if args.workflow.is_some()
         && matches!(
             args.source,
@@ -241,8 +242,8 @@ async fn build_credential_list_result(
                 .await
             }
             Err(public_err) if credential_inventory_fallback_allowed(&public_err) => {
-                let session_cookie = resolve_session_cookie(alias, "credential")?;
-                let browser_id = resolve_browser_id(alias, "credential")?;
+                let session_cookie = resolve_session_cookie(&scope, "credential")?;
+                let browser_id = resolve_browser_id(&scope, "credential")?;
                 if let Some(cookie) = session_cookie.as_ref().map(|secret| secret.value.as_str()) {
                     if let Some(browser_id) =
                         browser_id.as_ref().map(|secret| secret.value.as_str())
@@ -284,7 +285,7 @@ async fn build_credential_list_result(
                             Some(format!(
                                 "Public credential inventory was unavailable: {}. A session cookie is configured, but the matching browser ID is missing so the internal REST fallback cannot authenticate. {}",
                                 public_err.message,
-                                session_auth_setup_hint(alias)
+                                session_auth_setup_hint(&scope)
                             )),
                             client,
                         )
@@ -296,7 +297,7 @@ async fn build_credential_list_result(
                         Some(format!(
                             "Public credential inventory was unavailable: {}. No internal REST session auth is configured. {}",
                             public_err.message,
-                            session_auth_setup_hint(alias)
+                            session_auth_setup_hint(&scope)
                         )),
                         client,
                     )
@@ -309,7 +310,7 @@ async fn build_credential_list_result(
             let inventory = client
                 .list_credentials_public()
                 .await
-                .map_err(|err| forced_credential_source_error(alias, args.source, err))?;
+                .map_err(|err| forced_credential_source_error(&scope, args.source, err))?;
             build_full_inventory_credential_list(
                 args,
                 client,
@@ -320,24 +321,24 @@ async fn build_credential_list_result(
             .await
         }
         CredentialSource::RestSession => {
-            let cookie = resolve_session_cookie(alias, "credential")?.ok_or_else(|| {
+            let cookie = resolve_session_cookie(&scope, "credential")?.ok_or_else(|| {
                 AppError::auth(
                     "credential",
                     format!("No session cookie is configured for `{alias}`.",),
                 )
-                .with_suggestion(session_auth_setup_hint(alias))
+                .with_suggestion(session_auth_setup_hint(&scope))
             })?;
-            let browser_id = resolve_browser_id(alias, "credential")?.ok_or_else(|| {
+            let browser_id = resolve_browser_id(&scope, "credential")?.ok_or_else(|| {
                 AppError::auth(
                     "credential",
                     format!("No browser ID is configured for `{alias}`."),
                 )
-                .with_suggestion(session_auth_setup_hint(alias))
+                .with_suggestion(session_auth_setup_hint(&scope))
             })?;
             let inventory = client
                 .list_credentials_rest_session(&cookie.value, &browser_id.value)
                 .await
-                .map_err(|err| forced_credential_source_error(alias, args.source, err))?;
+                .map_err(|err| forced_credential_source_error(&scope, args.source, err))?;
             build_full_inventory_credential_list(
                 args,
                 client,
@@ -535,10 +536,11 @@ fn credential_inventory_fallback_allowed(err: &AppError) -> bool {
 }
 
 fn forced_credential_source_error(
-    alias: &str,
+    scope: &CredentialScope,
     source: CredentialSource,
     err: AppError,
 ) -> AppError {
+    let alias = scope.alias();
     let source_label = match source {
         CredentialSource::Public => "public credential inventory",
         CredentialSource::RestSession => "internal REST credential inventory",
@@ -548,7 +550,7 @@ fn forced_credential_source_error(
         CredentialSource::Public => {
             "Use `n8nc credential ls --source auto` to allow fallback, or `--source workflow-refs` for partial discovery.".to_string()
         }
-        CredentialSource::RestSession => session_auth_setup_hint(alias),
+        CredentialSource::RestSession => session_auth_setup_hint(scope),
         CredentialSource::Auto | CredentialSource::WorkflowRefs => {
             "Use `n8nc credential ls --source auto`.".to_string()
         }
@@ -569,11 +571,12 @@ pub(crate) async fn probe_credential_inventory_capability(
     alias: &str,
     client: &ApiClient,
 ) -> Result<String, AppError> {
+    let scope = CredentialScope::new(alias, client.base_url());
     match client.probe_credentials_public().await {
         Ok(()) => Ok("Full credential inventory is available via the public API.".to_string()),
         Err(public_err) if credential_inventory_fallback_allowed(&public_err) => {
-            if let Some(cookie) = resolve_session_cookie(alias, "doctor")? {
-                if let Some(browser_id) = resolve_browser_id(alias, "doctor")? {
+            if let Some(cookie) = resolve_session_cookie(&scope, "doctor")? {
+                if let Some(browser_id) = resolve_browser_id(&scope, "doctor")? {
                     match client
                         .probe_credentials_rest_session(&cookie.value, &browser_id.value)
                         .await
@@ -594,14 +597,14 @@ pub(crate) async fn probe_credential_inventory_capability(
                     Ok(format!(
                         "Credential discovery falls back to workflow references only. Public inventory is unavailable ({}). A session cookie is configured, but the matching browser ID is missing. {}",
                         public_err.message,
-                        session_auth_setup_hint(alias)
+                        session_auth_setup_hint(&scope)
                     ))
                 }
             } else {
                 Ok(format!(
                     "Credential discovery falls back to workflow references only. Public inventory is unavailable ({}). {}",
                     public_err.message,
-                    session_auth_setup_hint(alias)
+                    session_auth_setup_hint(&scope)
                 ))
             }
         }

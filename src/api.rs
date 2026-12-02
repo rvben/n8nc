@@ -160,18 +160,38 @@ fn webhook_redirects() -> reqwest::redirect::Policy {
     })
 }
 
+/// Parses an instance's configured base URL. Requests and stored credentials
+/// both identify the server by this parsed form, so the two cannot disagree
+/// about which server a configuration names. The error leaves the URL out:
+/// it can carry a password or an API key, and when it does not parse there
+/// is no telling which part is which. Trailing slashes are trimmed from the
+/// path only: a query or fragment that ends in `/` is left as written.
+pub fn parse_base_url(command: &'static str, base_url: &str) -> Result<Url, AppError> {
+    let mut url = Url::parse(base_url)
+        .map_err(|err| AppError::config(command, format!("Invalid base URL: {err}.")))?;
+    // `localhost:5678` parses as a URL with the scheme `localhost`; keying a
+    // token to it would leave the token behind once the URL is corrected.
+    if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
+        return Err(AppError::config(
+            command,
+            "Invalid base URL: it must start with `http://` or `https://` and name a host.",
+        )
+        .with_suggestion(
+            "Set base_url to the address of the n8n instance, such as `https://n8n.example.com`.",
+        ));
+    }
+    let path = url.path().trim_end_matches('/').to_string();
+    url.set_path(&path);
+    Ok(url)
+}
+
 impl ApiClient {
     pub fn new(
         command: &'static str,
         instance: &InstanceConfig,
         token: String,
     ) -> Result<Self, AppError> {
-        let base_url = Url::parse(instance.base_url.trim_end_matches('/')).map_err(|err| {
-            AppError::config(
-                command,
-                format!("Invalid base URL `{}`: {err}", instance.base_url),
-            )
-        })?;
+        let base_url = parse_base_url(command, &instance.base_url)?;
         let mut api_base = base_url.clone();
         let version = instance.api_version.trim_start_matches('v');
         api_base
@@ -205,6 +225,11 @@ impl ApiClient {
             api_base,
             token,
         })
+    }
+
+    /// The server this client talks to, as `parse_base_url` returned it.
+    pub fn base_url(&self) -> &Url {
+        &self.base_url
     }
 
     pub async fn list_workflows(&self, options: &ListOptions) -> Result<ListPage, AppError> {
@@ -1238,6 +1263,51 @@ mod tests {
             );
         }
         assert!(refusal("http://n8n.example/a", "https://n8n.example/a").is_some());
+    }
+
+    // A base URL can carry a password or an API key; an error about it must
+    // not print them.
+    #[test]
+    fn an_unparsable_base_url_is_reported_without_its_contents() {
+        let err = super::parse_base_url(
+            "test",
+            "https://user:PASSWORD@n8n.example.com:99999/?k=APIKEY",
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "config");
+        assert!(err.message.contains("Invalid base URL"), "{}", err.message);
+        assert!(!err.message.contains("PASSWORD"), "{}", err.message);
+        assert!(!err.message.contains("APIKEY"), "{}", err.message);
+    }
+
+    #[test]
+    fn a_base_url_must_be_http_with_a_host() {
+        for base_url in [
+            "localhost:5678",
+            "n8n.example.com:443",
+            "file:///srv/n8n",
+            "mailto:ops@example.com",
+        ] {
+            let err = super::parse_base_url("test", base_url).unwrap_err();
+            assert_eq!(err.code, "config", "{base_url}");
+            assert!(!err.message.contains(base_url), "{}", err.message);
+        }
+        for base_url in ["http://localhost:5678", "https://n8n.example.com/team"] {
+            assert!(
+                super::parse_base_url("test", base_url).is_ok(),
+                "{base_url}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_path_of_a_base_url_loses_its_trailing_slashes() {
+        let url =
+            super::parse_base_url("test", "https://n8n.example.com/team//?tenant=team/").unwrap();
+        assert_eq!(url.path(), "/team");
+        assert_eq!(url.query(), Some("tenant=team/"));
+        let root = super::parse_base_url("test", "https://n8n.example.com/").unwrap();
+        assert_eq!(root.as_str(), "https://n8n.example.com/");
     }
 
     #[test]

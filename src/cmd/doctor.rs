@@ -5,7 +5,10 @@ use serde::Serialize;
 
 use crate::{
     api::{ApiClient, ListOptions},
-    auth::{ensure_alias_exists, resolve_browser_id, resolve_session_cookie, resolve_token},
+    auth::{
+        CredentialScope, ensure_alias_exists, resolve_browser_id, resolve_session_cookie,
+        resolve_token,
+    },
     cli::DoctorArgs,
     cmd::credential::probe_credential_inventory_capability,
     config::LoadedRepo,
@@ -272,7 +275,14 @@ async fn build_doctor_report(
             }
         };
 
-        let token = match resolve_token(&alias, "doctor") {
+        // The base URL selects the stored secrets, so an invalid one fails
+        // the token check with the same error as the config check.
+        let scope = CredentialScope::for_instance(&alias, instance, "doctor");
+        let token = match scope
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|scope| resolve_token(scope, "doctor"))
+        {
             Ok((token, source)) => {
                 add_doctor_check(
                     &mut checks,
@@ -326,14 +336,13 @@ async fn build_doctor_report(
             // internal REST API, which needs session auth, so report which of
             // the two the instance can actually do.
             None => {
-                let has_session = resolve_session_cookie(&alias, "doctor")
-                    .ok()
-                    .flatten()
-                    .is_some()
-                    && resolve_browser_id(&alias, "doctor")
+                let has_session = scope.as_ref().is_ok_and(|scope| {
+                    resolve_session_cookie(scope, "doctor")
                         .ok()
                         .flatten()
-                        .is_some();
+                        .is_some()
+                        && resolve_browser_id(scope, "doctor").ok().flatten().is_some()
+                });
                 if has_session {
                     add_doctor_check(
                         &mut checks,

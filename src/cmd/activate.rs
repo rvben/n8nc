@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use crate::{
-    auth::{resolve_browser_id, resolve_session_cookie},
+    auth::{CredentialScope, resolve_browser_id, resolve_session_cookie},
     cli::IdArgs,
     config::resolve_instance_alias,
     error::AppError,
@@ -155,7 +155,8 @@ pub(crate) async fn cmd_archive(
         }
     }
 
-    let (session_cookie, browser_id) = require_session_auth(&alias, command)?;
+    let (session_cookie, browser_id) =
+        require_session_auth(&CredentialScope::new(&alias, client.base_url()), command)?;
 
     if archive {
         client
@@ -233,24 +234,25 @@ pub(crate) async fn cmd_archive(
 // ---------------------------------------------------------------------------
 
 pub(crate) fn require_session_auth(
-    alias: &str,
+    scope: &CredentialScope,
     command: &'static str,
 ) -> Result<(String, String), AppError> {
-    let cookie = resolve_session_cookie(alias, command)?
+    let alias = scope.alias();
+    let cookie = resolve_session_cookie(scope, command)?
         .ok_or_else(|| {
             AppError::auth(
                 command,
                 format!("Session auth required for {command}. Run `n8nc auth session add {alias}` to configure."),
             )
-            .with_suggestion(session_auth_setup_hint(alias))
+            .with_suggestion(session_auth_setup_hint(scope))
         })?;
-    let browser_id = resolve_browser_id(alias, command)?
+    let browser_id = resolve_browser_id(scope, command)?
         .ok_or_else(|| {
             AppError::auth(
                 command,
                 format!("Browser ID required for {command}. Run `n8nc auth session add {alias}` to configure."),
             )
-            .with_suggestion(session_auth_setup_hint(alias))
+            .with_suggestion(session_auth_setup_hint(scope))
         })?;
     Ok((cookie.value, browser_id.value))
 }

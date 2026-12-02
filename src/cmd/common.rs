@@ -15,7 +15,7 @@ use owo_colors::OwoColorize;
 
 use crate::{
     api::ApiClient,
-    auth::resolve_token,
+    auth::{CredentialScope, resolve_token},
     canonical::{canonicalize_workflow, pretty_json},
     cli::ValueModeArgs,
     config::{LoadedRepo, load_repo, resolve_instance_alias, workflow_dir},
@@ -205,7 +205,10 @@ pub(crate) fn remote_client(
         repo.config.instances.get(&alias).ok_or_else(|| {
             AppError::config(command, format!("Unknown instance alias `{alias}`."))
         })?;
-    let (token, source) = resolve_token(&alias, command)?;
+    let (token, source) = resolve_token(
+        &CredentialScope::for_instance(&alias, instance, command)?,
+        command,
+    )?;
     let client = ApiClient::new(command, instance, token)?;
     Ok((client, source, instance.base_url.clone()))
 }

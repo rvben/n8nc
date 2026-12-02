@@ -156,7 +156,9 @@ The OS keychain is the macOS Keychain, the Windows Credential Manager, or the Li
 
 - commands that need the token fail with exit code `4` and a hint naming the `N8NC_TOKEN_<ALIAS>` variable;
 - browser-session auth counts as not configured, so commands fall back as they do without it;
-- `auth list` reports the affected sources as `unavailable` (the other values are `env`, `keychain` and `missing`).
+- `auth list` reports the affected sources as `unavailable` (the other values are `env`, `keychain` and `missing`); an instance whose `base_url` does not parse is reported the same way.
+
+A keychain entry is filed under the service `n8nc.server`. Its account is the kind of secret (`token`, `session-cookie`, `browser-id`) and a SHA-256 digest of the instance alias and its normalized server URL (scheme, any user name and password, lowercased host, non-default port, path and query; only a fragment, which never reaches the server, is left out), so equivalent spellings of one URL share an entry, the same alias on another server does not, and nothing in the URL appears in the store's account. The entry's label names the alias and the server without its user name, password or query. An unparsable `base_url` is reported without repeating it. On macOS a secret is refused with exit code `2` when the `security` command that stores it would exceed 4,000 bytes; set the environment variable instead. Entries that n8nc 0.5.4 or earlier wrote on macOS (the only platform where those versions persisted secrets) are keyed by alias alone and are never read; when one exists, the missing-credential hint says so and asks for the secret to be stored again. `auth remove` and `auth session remove` leave such entries in place and list each one, with the command that deletes it, in `legacy_items`.
 
 Example:
 

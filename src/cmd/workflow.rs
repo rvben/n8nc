@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::{
-    auth::{resolve_browser_id, resolve_session_cookie},
+    auth::{CredentialScope, resolve_browser_id, resolve_session_cookie, with_legacy_session_note},
     canonical::{canonicalize_workflow, pretty_json},
     cli::{
         GetArgs, WorkflowArgs, WorkflowCommand, WorkflowCreateArgs, WorkflowExecuteArgs,
@@ -251,8 +251,9 @@ async fn execute_via_rest_session(
 
     // Neither route is available: name both remedies rather than only the one
     // whichever resolver happened to fail first.
-    if resolve_session_cookie(alias, "workflow")?.is_none()
-        || resolve_browser_id(alias, "workflow")?.is_none()
+    let scope = CredentialScope::for_alias(repo, alias, "workflow")?;
+    if resolve_session_cookie(&scope, "workflow")?.is_none()
+        || resolve_browser_id(&scope, "workflow")?.is_none()
     {
         return Err(AppError::config(
             "workflow",
@@ -261,15 +262,18 @@ async fn execute_via_rest_session(
                  and no session auth is stored for the internal REST fallback."
             ),
         )
-        .with_suggestion(format!(
-            "{} Or run `n8nc auth session add {alias}` to execute through n8n's \
-             internal REST API, the same call the editor's Execute Workflow button makes. \
-             Use `n8nc trigger <webhook-url>` for webhook-triggered workflows.",
-            execute_backend_setup_hint(alias)
+        .with_suggestion(with_legacy_session_note(
+            &scope,
+            format!(
+                "{} Or run `n8nc auth session add {alias}` to execute through n8n's \
+                 internal REST API, the same call the editor's Execute Workflow button makes. \
+                 Use `n8nc trigger <webhook-url>` for webhook-triggered workflows.",
+                execute_backend_setup_hint(alias)
+            ),
         )));
     }
 
-    let (session_cookie, browser_id) = require_session_auth(alias, "workflow")?;
+    let (session_cookie, browser_id) = require_session_auth(&scope, "workflow")?;
     let (client, _, _) = remote_client(repo, Some(alias), "workflow")?;
     let workflow = client.resolve_workflow(&args.identifier).await?;
     let wf_id = workflow_id(&workflow).ok_or_else(|| {
