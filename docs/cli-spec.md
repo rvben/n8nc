@@ -250,10 +250,8 @@ Tracked workflow files are canonical JSON.
 Current canonicalization rules:
 
 - top-level payload must be a JSON object
-- top-level volatile fields are removed:
-  - `createdAt`
-  - `updatedAt`
-  - `versionId`
+- only the top-level keys listed below are kept, so server-managed fields such as `createdAt`, `updatedAt` and `versionId` are removed
+- `createdAt` and `updatedAt` are also removed from each entry of `tags` and `nodes`; anywhere deeper, such as in node parameters, they are kept
 - top-level keys are emitted in this order when present:
   - `id`
   - `name`
@@ -270,7 +268,7 @@ This canonicalization is versioned.
 
 Current values:
 
-- `canonical_version = 1`
+- `canonical_version = 2`
 - `hash_algorithm = "sha256"`
 
 ## 7. Metadata Sidecar

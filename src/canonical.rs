@@ -17,8 +17,11 @@ const CANONICAL_TOP_LEVEL_KEYS: &[&str] = &[
     "connections",
 ];
 
-/// Keys stripped from every nested object (tag entries, node entries, etc.).
-const VOLATILE_NESTED_KEYS: &[&str] = &["createdAt", "updatedAt"];
+/// The lists whose entries are records n8n timestamps. Only the entry's own
+/// timestamps are dropped: anything deeper, such as a node parameter named
+/// `createdAt`, is the user's data.
+const TIMESTAMPED_LISTS: &[&str] = &["tags", "nodes"];
+const RECORD_TIMESTAMPS: &[&str] = &["createdAt", "updatedAt"];
 
 pub const CANONICAL_VERSION: u32 = 2;
 pub const HASH_ALGORITHM: &str = "sha256";
@@ -31,24 +34,29 @@ pub fn canonicalize_workflow(input: &Value) -> Result<Value, AppError> {
     let mut out = Map::new();
     for key in CANONICAL_TOP_LEVEL_KEYS {
         if let Some(value) = object.get(*key) {
-            out.insert((*key).to_string(), canonicalize_value(value));
+            let mut value = sorted_json(value);
+            if TIMESTAMPED_LISTS.contains(key) {
+                drop_record_timestamps(&mut value);
+            }
+            out.insert((*key).to_string(), value);
         }
     }
 
     Ok(Value::Object(out))
 }
 
-pub fn canonicalize_generic_json(input: &Value) -> Value {
-    canonicalize_value(input)
+fn drop_record_timestamps(list: &mut Value) {
+    for entry in list.as_array_mut().into_iter().flatten() {
+        if let Some(record) = entry.as_object_mut() {
+            record.retain(|key, _| !RECORD_TIMESTAMPS.contains(&key.as_str()));
+        }
+    }
 }
 
 /// Deep key sort that removes nothing.
 ///
-/// `canonicalize_value` also drops `createdAt` and `updatedAt` at every depth,
-/// which is right for a tracked artifact and wrong for hashing a payload that
-/// must round-trip verbatim: a node parameter may legitimately be named
-/// `createdAt`. `serde_json` is built with `preserve_order`, so hashing an
-/// unsorted value would otherwise depend on the server's key order.
+/// `serde_json` is built with `preserve_order`, so hashing an unsorted value
+/// would otherwise depend on the server's key order.
 pub fn sorted_json(value: &Value) -> Value {
     match value {
         Value::Object(map) => {
@@ -64,27 +72,6 @@ pub fn sorted_json(value: &Value) -> Value {
         }
         Value::Array(items) => Value::Array(items.iter().map(sorted_json).collect()),
         other => other.clone(),
-    }
-}
-
-fn canonicalize_value(value: &Value) -> Value {
-    match value {
-        Value::Object(map) => {
-            let mut keys: Vec<_> = map.keys().cloned().collect();
-            keys.sort();
-            let mut out = Map::new();
-            for key in keys {
-                if VOLATILE_NESTED_KEYS.contains(&key.as_str()) {
-                    continue;
-                }
-                if let Some(value) = map.get(&key) {
-                    out.insert(key, canonicalize_value(value));
-                }
-            }
-            Value::Object(out)
-        }
-        Value::Array(items) => Value::Array(items.iter().map(canonicalize_value).collect()),
-        _ => value.clone(),
     }
 }
 

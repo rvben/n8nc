@@ -11,8 +11,8 @@ use walkdir::WalkDir;
 
 use crate::{
     canonical::{
-        CANONICAL_VERSION, HASH_ALGORITHM, canonicalize_generic_json, canonicalize_workflow,
-        hash_value, pretty_json,
+        CANONICAL_VERSION, HASH_ALGORITHM, canonicalize_workflow, hash_value, pretty_json,
+        sorted_json,
     },
     config::{LoadedRepo, workflow_dir},
     error::AppError,
@@ -176,7 +176,7 @@ pub fn format_json_file(path: &Path) -> Result<String, AppError> {
     {
         pretty_json(&canonicalize_workflow(&value)?)?
     } else {
-        pretty_json(&canonicalize_generic_json(&value))?
+        pretty_json(&sorted_json(&value))?
     };
     Ok(formatted)
 }
@@ -373,11 +373,9 @@ pub fn store_workflow(
     };
 
     let meta_path = sidecar_path_for(&target_path);
-    let meta_json = pretty_json(&canonicalize_generic_json(
-        &serde_json::to_value(&meta).map_err(|err| {
-            AppError::validation("store", format!("Failed to serialize metadata: {err}"))
-        })?,
-    ))?;
+    let meta_json = pretty_json(&sorted_json(&serde_json::to_value(&meta).map_err(
+        |err| AppError::validation("store", format!("Failed to serialize metadata: {err}")),
+    )?))?;
     fs::write(&meta_path, meta_json).map_err(|err| {
         AppError::validation(
             "store",

@@ -72,10 +72,9 @@ async fn cmd_node_set_remote(context: &Context, args: NodeSetRemoteArgs) -> Resu
     })?;
     let was_active = workflow_active(&before).unwrap_or(false);
 
-    // Edit the workflow exactly as the server sent it. Canonicalization strips
-    // `createdAt`/`updatedAt` at every depth, so mutating the canonical form and
-    // writing it back would silently delete a node parameter that happens to
-    // carry one of those names. Canonical order is used only for hashing.
+    // Edit the workflow exactly as the server sent it. The canonical form drops
+    // fields, so writing it back would change more than the caller asked for.
+    // Sorted keys are used only for hashing.
     let lease = hash_value(&sorted_json(&before))?;
 
     let mut edited = before.clone();

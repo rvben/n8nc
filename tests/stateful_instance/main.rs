@@ -3,6 +3,8 @@
 
 mod twin;
 
+use std::fs;
+
 use serde_json::{Value, json};
 use twin::{Instance, Repo, json_file};
 
@@ -344,4 +346,94 @@ async fn prune_keeps_a_file_with_unpushed_edits() {
         json_file(&repo.path(file))["nodes"][0]["parameters"]["value"],
         "mine"
     );
+}
+
+/// Node parameters and node names are the user's, including ones that look like
+/// the timestamps n8n puts on records.
+fn timestamped_names() -> Value {
+    let mut item = workflow("wf-1", "One", false);
+    item["nodes"][0]["parameters"] = json!({
+        "value": "before",
+        "createdAt": "2020-01-01",
+        "filter": {"updatedAt": "={{ $now }}"},
+        "fields": [{"createdAt": "first"}]
+    });
+    item["nodes"][0]["name"] = "updatedAt".into();
+    item["connections"] = json!({"updatedAt": {"main": [[]]}});
+    item
+}
+
+#[tokio::test]
+async fn parameters_named_like_timestamps_survive_pull_push_diff_and_status() {
+    let instance = Instance::start().await;
+    instance.seed(timestamped_names());
+    let repo = Repo::new(&[("mock", &instance)]);
+    repo.ok(&["pull", "wf-1"]);
+    let file = "workflows/one--wf-1.workflow.json";
+    let pulled = json_file(&repo.path(file));
+    let remote = instance.get("wf-1");
+    assert_eq!(pulled["nodes"], remote["nodes"]);
+    assert_eq!(pulled["connections"], remote["connections"]);
+
+    repo.ok(&["node", "set", file, "updatedAt", "value", "after"]);
+    repo.ok(&["push", file]);
+    assert_eq!(
+        instance.get("wf-1"),
+        with_value(timestamped_names(), "after")
+    );
+
+    // A change to such a parameter alone is a change, locally and remotely.
+    repo.ok(&["node", "set", file, "updatedAt", "createdAt", "mine"]);
+    let status = repo.ok(&["status"]);
+    assert_eq!(status["workflows"][0]["state"], "modified", "{status}");
+    let diff = repo.ok(&["diff", file]);
+    assert_eq!(diff["changed_sections"], json!(["nodes"]), "{diff}");
+    repo.ok(&["push", file]);
+    assert_eq!(
+        instance.get("wf-1")["nodes"][0]["parameters"]["createdAt"],
+        "mine"
+    );
+
+    instance.edit("wf-1", |item| {
+        item["nodes"][0]["parameters"]["createdAt"] = "theirs".into();
+    });
+    let status = repo.ok(&["status", "--refresh"]);
+    assert_eq!(status["workflows"][0]["sync_state"], "drifted", "{status}");
+}
+
+/// Files pulled while those names were still being dropped: the sidecar records
+/// the hash of the file without them, so the instance reads as changed.
+#[tokio::test]
+async fn a_file_that_lost_parameters_is_not_pushed_over_the_instance() {
+    let instance = Instance::start().await;
+    let mut lossy = workflow("wf-1", "One", false);
+    instance.seed(lossy.clone());
+    let repo = Repo::new(&[("mock", &instance)]);
+    repo.ok(&["pull", "wf-1"]);
+    instance.edit("wf-1", |item| {
+        item["nodes"][0]["parameters"]["createdAt"] = "kept".into();
+    });
+    let file = "workflows/one--wf-1.workflow.json";
+    repo.ok(&["node", "set", file, "Start", "value", "mine"]);
+
+    assert_eq!(repo.fails(&["push", file])["kind"], "conflict");
+    lossy["nodes"][0]["parameters"]["createdAt"] = "kept".into();
+    assert_eq!(instance.get("wf-1")["nodes"], lossy["nodes"]);
+
+    repo.ok(&["pull", "wf-1"]);
+    assert_eq!(
+        json_file(&repo.path(file))["nodes"][0]["parameters"]["createdAt"],
+        "kept"
+    );
+}
+
+#[tokio::test]
+async fn fmt_removes_nothing_from_other_json_files() {
+    let instance = Instance::start().await;
+    let repo = Repo::new(&[("mock", &instance)]);
+    let data = json!({"updatedAt": "today", "rows": [{"createdAt": "yesterday"}]});
+    fs::write(repo.path("data.json"), data.to_string()).expect("write data.json");
+
+    repo.ok(&["fmt", repo.path("data.json").to_str().expect("utf8 path")]);
+    assert_eq!(json_file(&repo.path("data.json")), data);
 }
