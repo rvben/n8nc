@@ -858,6 +858,18 @@ async fn remove_workflow_by_path(
         .map(|meta| meta.workflow_id.clone())
         .or_else(|| workflow_id(&workflow));
     let wf_name = workflow_name(&workflow);
+    if let Some(meta) = &meta
+        && let Some(requested) = &args.remote.instance
+        && *requested != meta.instance
+    {
+        return Err(AppError::config(
+            "workflow",
+            format!(
+                "Workflow is tracked against `{}` but removal was requested for `{requested}`.",
+                meta.instance
+            ),
+        ));
+    }
     let instance = args
         .remote
         .instance

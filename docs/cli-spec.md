@@ -460,6 +460,7 @@ Behavior:
 - `credential set` requires an existing credential ID, which can come from `credential ls`, the n8n UI, or another trusted source
 - `workflow rm` accepts a workflow file path, workflow ID, or exact workflow name
 - `workflow rm <file>` removes a local draft directly; for tracked files it also deletes the remote workflow unless `--local-only` is set
+- `workflow rm <file> --instance <alias>` is refused, before anything is deleted, when the file is tracked to another instance
 - `workflow rm <id-or-name>` deletes the remote workflow and removes matching tracked local artifacts unless `--keep-local` is set
 
 Webhook-specific behavior:

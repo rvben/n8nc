@@ -636,6 +636,26 @@ async fn a_state_change_says_whether_the_file_was_refreshed() {
     assert!(text.contains("not refreshed"), "{text}");
 }
 
+#[tokio::test]
+async fn rm_refuses_a_file_tracked_to_another_instance() {
+    let mock = one().await;
+    let other = one().await;
+    let repo = Repo::new(&[("mock", &mock), ("other", &other)]);
+    repo.ok(&["pull", "wf-1"]);
+    let before = repo.snapshot();
+
+    for extra in [&[][..], &["--local-only"][..]] {
+        let mut args = vec!["workflow", "rm", ONE, "--instance", "other", "--yes"];
+        args.extend_from_slice(extra);
+        let error = repo.fails(&args);
+        assert_eq!(error["kind"], "config", "{error}");
+        assert_names_both(&error["message"], "mock");
+    }
+    assert_eq!(other.workflows().len(), 1);
+    assert_eq!(mock.workflows().len(), 1);
+    assert_eq!(repo.snapshot(), before);
+}
+
 fn files(ids: &[&str]) -> Vec<String> {
     let mut names: Vec<String> = ids
         .iter()
