@@ -10,6 +10,7 @@ expression: json
   "data": {
     "workflow_id": "wf-1",
     "active": true,
-    "webhooks": []
+    "webhooks": [],
+    "local_refreshed": true
   }
 }

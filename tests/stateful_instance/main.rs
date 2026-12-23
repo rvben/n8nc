@@ -386,6 +386,256 @@ async fn create_does_not_overwrite_the_file_of_another_instance() {
     assert_eq!(repo.snapshot(), before);
 }
 
+const ONE: &str = "workflows/one--wf-1.workflow.json";
+
+/// Pulls `wf-1` and changes a node value in the file without pushing it.
+fn pull_and_edit(repo: &Repo) {
+    repo.ok(&["pull", "wf-1"]);
+    repo.ok(&["node", "set", ONE, "Start", "value", "mine"]);
+}
+
+fn value(repo: &Repo, file: &str) -> Value {
+    json_file(&repo.path(file))["nodes"][0]["parameters"]["value"].clone()
+}
+
+async fn one() -> Instance {
+    let instance = Instance::start().await;
+    instance.seed(workflow("wf-1", "One", false));
+    instance
+}
+
+#[tokio::test]
+async fn pull_refuses_to_overwrite_unpushed_edits() {
+    for target in ["wf-1", "One"] {
+        for remote_changed in [false, true] {
+            let case = format!("{target}, remote changed: {remote_changed}");
+            let instance = one().await;
+            let repo = Repo::new(&[("mock", &instance)]);
+            pull_and_edit(&repo);
+            if remote_changed {
+                instance.edit("wf-1", |item| {
+                    *item = with_value(item.clone(), "theirs");
+                });
+            }
+            let before = repo.snapshot();
+
+            let error = repo.fails(&["pull", target]);
+            assert_eq!(error["kind"], "conflict", "{case}: {error}");
+            let message = error["message"].as_str().expect("message");
+            assert!(message.contains(ONE), "{case}: {message}");
+            let hint = error["hint"].as_str().expect("hint");
+            assert!(hint.contains("pull wf-1 --instance mock --force"), "{hint}");
+            assert_eq!(repo.snapshot(), before, "{case}");
+
+            if remote_changed {
+                assert!(hint.contains("`push` would refuse"), "{hint}");
+                assert_eq!(repo.fails(&["push", ONE])["kind"], "conflict");
+                repo.ok(&["pull", target, "--force"]);
+                assert_eq!(value(&repo, ONE), "theirs", "{case}");
+            } else {
+                assert!(hint.contains("n8nc push"), "{hint}");
+                repo.ok(&["push", ONE]);
+                assert_eq!(
+                    instance.get("wf-1")["nodes"][0]["parameters"]["value"],
+                    "mine"
+                );
+                repo.ok(&["pull", target]);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn pull_takes_a_file_that_already_matches_or_only_differs_in_layout() {
+    let instance = one().await;
+    let repo = Repo::new(&[("mock", &instance)]);
+    repo.ok(&["pull", "wf-1"]);
+
+    // Reformatted by an editor.
+    let compact = json_file(&repo.path(ONE)).to_string();
+    fs::write(repo.path(ONE), compact).expect("reformat");
+    instance.edit("wf-1", |item| *item = with_value(item.clone(), "theirs"));
+    repo.ok(&["pull", "wf-1"]);
+    assert_eq!(value(&repo, ONE), "theirs");
+
+    // The same change made on both sides.
+    repo.ok(&["node", "set", ONE, "Start", "value", "both"]);
+    instance.edit("wf-1", |item| *item = with_value(item.clone(), "both"));
+    repo.ok(&["pull", "wf-1"]);
+    assert_eq!(repo.ok(&["status"])["summary"]["clean"], 1);
+}
+
+#[tokio::test]
+async fn pull_all_keeps_edited_files_and_pulls_the_rest() {
+    for prune in [false, true] {
+        for remote_changed in [false, true] {
+            let case = format!("prune: {prune}, remote changed: {remote_changed}");
+            let instance = one().await;
+            instance.seed(workflow("wf-2", "Two", false));
+            let repo = Repo::new(&[("mock", &instance)]);
+            pull_and_edit(&repo);
+            if remote_changed {
+                instance.edit("wf-1", |item| *item = with_value(item.clone(), "theirs"));
+            }
+            let mut args = vec!["pull", "--all"];
+            if prune {
+                args.push("--prune");
+            }
+
+            let report = repo.ok(&args);
+            assert_eq!(report["kept"], 1, "{case}: {report}");
+            assert_eq!(report["pulled"], 1, "{case}: {report}");
+            assert_eq!(report["failed"], 0, "{case}: {report}");
+            let kept = report["results"]
+                .as_array()
+                .expect("results")
+                .iter()
+                .find(|row| row["workflow_id"] == "wf-1")
+                .expect("row for wf-1");
+            assert_eq!(kept["status"], "kept", "{case}: {report}");
+            assert!(kept["reason"].as_str().is_some(), "{case}: {report}");
+            assert!(kept["hint"].as_str().is_some(), "{case}: {report}");
+            assert_eq!(value(&repo, ONE), "mine", "{case}");
+            let text = repo.text(&args);
+            assert!(text.contains("Kept wf-1"), "{case}: {text}");
+
+            args.push("--force");
+            let report = repo.ok(&args);
+            assert_eq!(report["kept"], 0, "{case}: {report}");
+            assert_eq!(report["pulled"], 1, "{case}: {report}");
+            assert_eq!(
+                value(&repo, ONE),
+                if remote_changed { "theirs" } else { "before" },
+                "{case}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_remote_rename_does_not_delete_the_edited_file() {
+    let instance = one().await;
+    let repo = Repo::new(&[("mock", &instance)]);
+    pull_and_edit(&repo);
+    instance.edit("wf-1", |item| item["name"] = "Renamed".into());
+    let before = repo.snapshot();
+
+    let error = repo.fails(&["pull", "wf-1"]);
+    assert_eq!(error["kind"], "conflict", "{error}");
+    assert_eq!(repo.ok(&["pull", "--all"])["kept"], 1);
+    assert_eq!(repo.snapshot(), before);
+
+    repo.ok(&["pull", "wf-1", "--force"]);
+    assert_eq!(repo.tracked(), pair("renamed"));
+}
+
+#[tokio::test]
+async fn pull_does_not_overwrite_a_file_it_cannot_check() {
+    let meta = "workflows/one--wf-1.meta.json";
+    for damage in ["no sidecar", "unreadable sidecar", "unreadable workflow"] {
+        let instance = one().await;
+        let repo = Repo::new(&[("mock", &instance)]);
+        pull_and_edit(&repo);
+        match damage {
+            "no sidecar" => fs::remove_file(repo.path(meta)).expect("remove"),
+            "unreadable sidecar" => fs::write(repo.path(meta), "<<<<<<<").expect("damage"),
+            _ => fs::write(repo.path(ONE), "<<<<<<<").expect("damage"),
+        }
+        let before = repo.snapshot();
+
+        let error = repo.fails(&["pull", "wf-1"]);
+        assert_eq!(error["kind"], "conflict", "{damage}: {error}");
+        let hint = error["hint"].as_str().expect("hint");
+        assert!(hint.contains("--force"), "{damage}: {hint}");
+        assert!(!hint.contains("n8nc push"), "{damage}: {hint}");
+        assert_eq!(repo.ok(&["pull", "--all"])["kept"], 1, "{damage}");
+        assert_eq!(repo.snapshot(), before, "{damage}");
+
+        repo.ok(&["pull", "wf-1", "--force"]);
+        assert_eq!(repo.ok(&["status"])["summary"]["clean"], 1, "{damage}");
+    }
+}
+
+/// A file pulled by 0.5.5 or earlier lacks node parameters named `createdAt`,
+/// while its sidecar matches it.
+#[tokio::test]
+async fn pull_restores_a_file_that_an_earlier_version_stripped() {
+    let instance = one().await;
+    let repo = Repo::new(&[("mock", &instance)]);
+    repo.ok(&["pull", "wf-1"]);
+    instance.edit("wf-1", |item| {
+        item["nodes"][0]["parameters"]["createdAt"] = "kept".into();
+    });
+    assert_eq!(repo.ok(&["status"])["summary"]["clean"], 1);
+
+    repo.ok(&["pull", "wf-1"]);
+    assert_eq!(
+        json_file(&repo.path(ONE))["nodes"][0]["parameters"]["createdAt"],
+        "kept"
+    );
+}
+
+#[tokio::test]
+async fn a_state_change_leaves_an_edited_file_alone() {
+    for (command, was_active) in [
+        ("activate", false),
+        ("deactivate", true),
+        ("archive", true),
+        ("unarchive", false),
+    ] {
+        let instance = Instance::start().await;
+        let mut seeded = workflow("wf-1", "One", was_active);
+        seeded["isArchived"] = (command == "unarchive").into();
+        instance.seed(seeded);
+        let repo = Repo::new(&[("mock", &instance)]);
+        pull_and_edit(&repo);
+        let before = repo.snapshot();
+
+        let report = repo.ok(&[command, "wf-1"]);
+        assert_eq!(report["local_refreshed"], false, "{command}: {report}");
+        assert!(
+            report["local_path"]
+                .as_str()
+                .is_some_and(|p| p.ends_with(ONE)),
+            "{command}: {report}"
+        );
+        let note = report["local_note"].as_str().expect("note");
+        assert!(note.contains("not refreshed"), "{command}: {note}");
+        assert_eq!(repo.snapshot(), before, "{command}");
+
+        // `active` is part of what `push` compares; `isArchived` is not.
+        if command == "unarchive" {
+            assert!(note.contains("`push` still works"), "{note}");
+            repo.ok(&["push", ONE]);
+        } else {
+            assert!(note.contains("--force"), "{command}: {note}");
+            let error = repo.fails(&["push", ONE]);
+            assert_eq!(error["kind"], "conflict", "{command}: {error}");
+            let hint = error["hint"].as_str().expect("hint");
+            assert!(hint.contains("--force"), "{command}: {hint}");
+            assert_eq!(repo.snapshot(), before, "{command}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_state_change_says_whether_the_file_was_refreshed() {
+    let instance = one().await;
+    instance.seed(workflow("wf-2", "Two", false));
+    let repo = Repo::new(&[("mock", &instance)]);
+    repo.ok(&["pull", "wf-1"]);
+
+    let report = repo.ok(&["activate", "wf-1"]);
+    assert_eq!(report["local_refreshed"], true, "{report}");
+    assert_eq!(json_file(&repo.path(ONE))["active"], true);
+    let report = repo.ok(&["activate", "wf-2"]);
+    assert_eq!(report["local_refreshed"], Value::Null, "{report}");
+
+    repo.ok(&["node", "set", ONE, "Start", "value", "mine"]);
+    let text = repo.text(&["deactivate", "wf-1"]);
+    assert!(text.contains("not refreshed"), "{text}");
+}
+
 fn files(ids: &[&str]) -> Vec<String> {
     let mut names: Vec<String> = ids
         .iter()
@@ -549,7 +799,9 @@ async fn a_file_that_lost_parameters_is_not_pushed_over_the_instance() {
     lossy["nodes"][0]["parameters"]["createdAt"] = "kept".into();
     assert_eq!(instance.get("wf-1")["nodes"], lossy["nodes"]);
 
-    repo.ok(&["pull", "wf-1"]);
+    // The file was edited as well, so replacing it takes --force.
+    assert_eq!(repo.fails(&["pull", "wf-1"])["kind"], "conflict");
+    repo.ok(&["pull", "wf-1", "--force"]);
     assert_eq!(
         json_file(&repo.path(file))["nodes"][0]["parameters"]["createdAt"],
         "kept"

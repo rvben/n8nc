@@ -115,3 +115,35 @@ pub fn write_tracked_workflow(
 pub fn parse_json(bytes: &[u8]) -> Value {
     serde_json::from_slice(bytes).expect("valid json output")
 }
+
+/// Records the file as it stands as the version last pulled, so that it counts
+/// as free of local edits.
+pub fn mark_as_pulled(root: &Path, workflow_path: &Path) {
+    let output = keyless_command(root)
+        .arg("status")
+        .output()
+        .expect("run status");
+    let status = parse_json(&output.stdout);
+    let name = workflow_path.file_name().expect("file name");
+    let hash = status["data"]["workflows"]
+        .as_array()
+        .expect("status rows")
+        .iter()
+        .find(|row| {
+            row["file"]
+                .as_str()
+                .is_some_and(|file| Path::new(file).file_name() == Some(name))
+        })
+        .expect("status row")["local_hash"]
+        .clone();
+
+    let meta_path = workflow_path
+        .to_str()
+        .expect("utf8 path")
+        .replace(".workflow.json", ".meta.json");
+    let mut meta: Value =
+        serde_json::from_str(&fs::read_to_string(&meta_path).expect("read meta")).expect("meta");
+    meta["canonical_version"] = json!(2);
+    meta["remote_hash"] = hash;
+    fs::write(meta_path, meta.to_string()).expect("write meta");
+}

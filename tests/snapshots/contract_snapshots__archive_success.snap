@@ -14,6 +14,7 @@ expression: json
     "workflow_name": "Archive Target",
     "active_before": true,
     "active_after": true,
-    "note": "Uses n8n internal API (session auth)"
+    "note": "Uses n8n internal API (session auth)",
+    "local_refreshed": null
   }
 }

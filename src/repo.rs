@@ -363,6 +363,114 @@ fn find_tracked_workflows(repo: &LoadedRepo, matches: impl Fn(&str) -> bool) -> 
         .collect()
 }
 
+/// A file that storing a workflow would overwrite or remove, and that holds
+/// something the instance may not have.
+#[derive(Debug)]
+pub struct UnsavedFile {
+    pub path: PathBuf,
+    cause: UnsavedCause,
+    /// The instance's version also differs from the one last pulled or pushed,
+    /// so `push` refuses the file.
+    pub remote_moved: bool,
+}
+
+#[derive(Debug)]
+enum UnsavedCause {
+    Edited,
+    NoSidecar,
+    Unverifiable(Option<String>),
+}
+
+impl UnsavedFile {
+    /// The file and why it is protected, as the start of a sentence.
+    pub fn describe(&self, repo: &LoadedRepo) -> String {
+        let shown = self
+            .path
+            .strip_prefix(&repo.root)
+            .unwrap_or(&self.path)
+            .display();
+        match &self.cause {
+            UnsavedCause::Edited => format!("{shown} has local changes that were never pushed"),
+            UnsavedCause::NoSidecar => format!(
+                "{shown} has no metadata sidecar, so it cannot be checked for unpushed changes"
+            ),
+            UnsavedCause::Unverifiable(detail) => format!(
+                "{shown} cannot be checked for unpushed changes ({})",
+                detail.as_deref().unwrap_or("unknown reason")
+            ),
+        }
+    }
+
+    /// How to get past a `pull` that refused this file.
+    pub fn pull_hint(&self, repo: &LoadedRepo, instance: &str, workflow_id: &str) -> String {
+        let shown = self
+            .path
+            .strip_prefix(&repo.root)
+            .unwrap_or(&self.path)
+            .display();
+        let force = format!("`n8nc pull {workflow_id} --instance {instance} --force`");
+        match self.cause {
+            UnsavedCause::Edited if self.remote_moved => format!(
+                "The instance's version also differs from the one last pulled, so `push` would refuse. Copy your changes aside, run {force}, then apply them again."
+            ),
+            UnsavedCause::Edited => {
+                format!("Run `n8nc push {shown}` to keep the changes, or {force} to discard them.")
+            }
+            UnsavedCause::NoSidecar | UnsavedCause::Unverifiable(_) => {
+                format!("Copy anything you need out of the file, then run {force} to replace it.")
+            }
+        }
+    }
+}
+
+/// Which file storing `workflow` would lose changes from, if any. "Changed" is
+/// decided as `status` decides it: by the canonical hash against the sidecar's.
+/// A file that already holds the instance's version loses nothing.
+pub fn find_unsaved_file(
+    repo: &LoadedRepo,
+    instance: &str,
+    workflow: &Value,
+) -> Result<Option<UnsavedFile>, AppError> {
+    let canonical = canonicalize_workflow(workflow)?;
+    let workflow_id = workflow_id(&canonical)
+        .ok_or_else(|| AppError::validation("store", "Workflow payload is missing `id`."))?;
+    let name = workflow_name(&canonical).unwrap_or_else(|| "workflow".to_string());
+    let remote_hash = hash_value(&canonical)?;
+    let target = store_target(repo, instance, &workflow_id, &name)?;
+    // After a rename, storing removes the old file as well.
+    let previous =
+        find_existing_workflow_path(repo, instance, &workflow_id).filter(|path| *path != target);
+
+    for path in previous.into_iter().chain([target]) {
+        if !path.is_file() {
+            continue;
+        }
+        let status = classify_workflow_status(&path)?;
+        let local = status.local_hash.as_ref();
+        if local
+            .is_some_and(|hash| *hash == remote_hash || status.recorded_hash.as_ref() == Some(hash))
+        {
+            continue;
+        }
+        let cause = if status.sidecar.is_none() {
+            UnsavedCause::NoSidecar
+        } else if local.is_some() && status.recorded_hash.is_some() {
+            UnsavedCause::Edited
+        } else {
+            UnsavedCause::Unverifiable(status.detail.clone())
+        };
+        let remote_moved = status
+            .recorded_hash
+            .is_some_and(|recorded| recorded != remote_hash);
+        return Ok(Some(UnsavedFile {
+            path,
+            cause,
+            remote_moved,
+        }));
+    }
+    Ok(None)
+}
+
 pub fn store_workflow(
     repo: &LoadedRepo,
     instance: &str,

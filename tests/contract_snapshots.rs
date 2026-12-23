@@ -6,7 +6,9 @@ use std::sync::{
 };
 
 use assert_cmd::Command;
-use common::{base_command, keyless_command, parse_json, write_repo, write_tracked_workflow};
+use common::{
+    base_command, keyless_command, mark_as_pulled, parse_json, write_repo, write_tracked_workflow,
+};
 use serde_json::{Value, json};
 use tempfile::tempdir;
 use wiremock::{
@@ -50,6 +52,7 @@ fn snapshot_settings() -> insta::Settings {
     settings.add_redaction(".data.**.cache_path", "[PATH]");
     settings.add_redaction(".data.**.file", "[PATH]");
     settings.add_redaction(".data.**.sidecar", "[PATH]");
+    settings.add_redaction(".data.local_path", "[PATH]");
     settings.add_redaction(".data.**.base_url", "[BASE_URL]");
     settings
 }
@@ -617,7 +620,8 @@ async fn snapshot_activate_success() {
     let server = MockServer::start().await;
     let dir = tempdir().unwrap();
     write_repo(dir.path(), &server.uri());
-    write_tracked_workflow(dir.path(), "mock", "wf-1", "Activate Me");
+    let tracked = write_tracked_workflow(dir.path(), "mock", "wf-1", "Activate Me");
+    mark_as_pulled(dir.path(), &tracked);
 
     let calls = Arc::new(AtomicUsize::new(0));
     Mock::given(method("GET"))
@@ -726,7 +730,7 @@ async fn snapshot_deactivate_success() {
     let server = MockServer::start().await;
     let dir = tempdir().unwrap();
     write_repo(dir.path(), &server.uri());
-    write_tracked_workflow(dir.path(), "mock", "wf-1", "Deactivate Me");
+    let tracked = write_tracked_workflow(dir.path(), "mock", "wf-1", "Deactivate Me");
 
     // Overwrite the tracked workflow with active: true
     std::fs::write(
@@ -744,6 +748,7 @@ async fn snapshot_deactivate_success() {
         .expect("serialize"),
     )
     .expect("write tracked workflow");
+    mark_as_pulled(dir.path(), &tracked);
 
     let calls = Arc::new(AtomicUsize::new(0));
     Mock::given(method("GET"))

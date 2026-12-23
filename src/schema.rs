@@ -245,6 +245,7 @@ fn output_fields_for(path: &str) -> Vec<Value> {
             json!({"name": "pulled", "type": "integer | null"}),
             json!({"name": "unchanged", "type": "integer | null"}),
             json!({"name": "failed", "type": "integer | null"}),
+            json!({"name": "kept", "type": "integer | null (--all only): edited files left alone"}),
             json!({"name": "pruned", "type": "integer | null"}),
             json!({"name": "results", "type": "array | null"}),
             json!({"name": "pruned_results", "type": "array | null"}),
@@ -379,6 +380,9 @@ fn output_fields_for(path: &str) -> Vec<Value> {
             json!({"name": "workflow_id", "type": "string"}),
             json!({"name": "active", "type": "boolean"}),
             json!({"name": "webhooks", "type": "array"}),
+            json!({"name": "local_refreshed", "type": "boolean | null (null when no file is tracked)"}),
+            json!({"name": "local_path", "type": "string | null (when not refreshed)"}),
+            json!({"name": "local_note", "type": "string | null (when not refreshed)"}),
         ],
         "archive" | "unarchive" => vec![
             json!({"name": "action", "type": "string"}),
@@ -388,6 +392,9 @@ fn output_fields_for(path: &str) -> Vec<Value> {
             json!({"name": "active_before", "type": "boolean"}),
             json!({"name": "active_after", "type": "boolean"}),
             json!({"name": "note", "type": "string"}),
+            json!({"name": "local_refreshed", "type": "boolean | null (null when no file is tracked)"}),
+            json!({"name": "local_path", "type": "string | null (when not refreshed)"}),
+            json!({"name": "local_note", "type": "string | null (when not refreshed)"}),
         ],
         "trigger" => vec![
             json!({"name": "status", "type": "integer"}),
@@ -561,7 +568,7 @@ pub fn generate(cmd: &clap::Command) -> Value {
                 "kind": "conflict",
                 "exit_code": 12,
                 "retryable": false,
-                "description": "Conflict: remote workflow changed since last pull"
+                "description": "Conflict: the remote workflow changed since the last pull, pull would overwrite unpushed local changes, or two instances map to one file"
             }
         ],
         "outcomes": [

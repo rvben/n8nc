@@ -407,6 +407,10 @@ pub struct PullArgs {
     /// Remove local tracked workflows that no longer exist on the remote (requires --all)
     #[arg(long, requires = "all")]
     pub prune: bool,
+    /// Overwrite files that have unpushed changes or cannot be checked for them.
+    /// Never takes over a file tracked to another instance
+    #[arg(long)]
+    pub force: bool,
 }
 
 #[derive(Debug, Args)]

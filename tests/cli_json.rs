@@ -1,7 +1,7 @@
 mod common;
 
 use common::{
-    base_command, parse_json, workflow_fixture, write_repo, write_repo_with_alias,
+    base_command, mark_as_pulled, parse_json, workflow_fixture, write_repo, write_repo_with_alias,
     write_tracked_workflow,
 };
 
@@ -2237,6 +2237,7 @@ async fn deactivate_json_waits_for_remote_state_and_updates_tracked_file() {
         .expect("serialize tracked workflow"),
     )
     .expect("write tracked workflow");
+    mark_as_pulled(repo.path(), &tracked_path);
 
     let calls = Arc::new(AtomicUsize::new(0));
     Mock::given(method("GET"))
@@ -3979,6 +3980,7 @@ async fn activate_json_waits_for_remote_state_and_updates_tracked_file() {
         .expect("serialize tracked workflow"),
     )
     .expect("write tracked workflow");
+    mark_as_pulled(repo.path(), &tracked_path);
 
     let calls = Arc::new(AtomicUsize::new(0));
     Mock::given(method("GET"))

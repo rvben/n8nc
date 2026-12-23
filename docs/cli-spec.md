@@ -45,7 +45,7 @@ n8nc
 ├── runs ls
 ├── runs get
 ├── runs watch
-├── pull [--all [--active|--inactive]]
+├── pull [--all [--active|--inactive]] [--force]
 ├── push
 ├── workflow new
 ├── workflow create
@@ -141,6 +141,14 @@ The cache stores one canonical base snapshot per tracked workflow:
 That snapshot is refreshed on `pull` and successful `push`.
 
 `pull --all` batch-pulls every workflow from the remote instance. It fetches each workflow, canonicalizes and hashes the payload, and skips the disk write when the local sidecar already records a matching `remote_hash`. Optional `--active` and `--inactive` filters restrict which workflows are listed. Individual fetch failures are collected and reported without aborting the batch. When any workflow fails, `pull --all` returns exit code `6` with the full results in the JSON `data` field.
+
+`pull` does not replace local changes. A file counts as changed when `status` would not call it `clean`: its canonical hash differs from the sidecar's, so layout alone does not count. A file with no sidecar, or one that cannot be checked (unreadable sidecar or workflow), is protected the same way. A file that already holds the instance's version is not protected. This applies to the file at the target path and to the old file a rename would remove.
+
+- `pull <id|name>` fails with exit code `12`, names the file and changes nothing.
+- `pull --all` leaves such files, pulls the rest and reports them in `results` with status `kept`, a `reason` and a `hint`, counted in `kept`. Keeping a file does not change the exit code.
+- `pull --force` overwrites them. It does not take over a file tracked to another instance.
+
+`activate`, `deactivate`, `archive` and `unarchive` change the state on the instance and refresh the tracked file only when that loses nothing. Otherwise they exit `0`, leave the file and sidecar alone and report `local_refreshed: false` with `local_path` and `local_note`. When the state change altered something `push` compares (such as `active`), a later `push` of that file fails with exit code `12`; copy the changes aside, `pull --force`, and apply them again.
 
 `--prune` removes the tracked files of workflows that no longer exist on the instance. A file whose workflow is absent from the listing is deleted only after a lookup by ID returns not found, so `--active` and `--inactive` do not widen what is removed. A file with changes that were never pushed, or whose sidecar cannot show that it has none, is kept and reported in `prune_kept_results`. When a lookup fails, the file is kept and `pull --all` returns an error.
 
@@ -678,7 +686,7 @@ The user concern that started this implementation was valid: developers need mor
 The current answer is:
 
 - use `ls` and `get` for fast inspection
-- use `activate` and `deactivate` for workflow state changes; they wait for the remote state to converge and refresh tracked local artifacts when available
+- use `activate` and `deactivate` for workflow state changes; they wait for the remote state to converge and refresh the tracked file when it has no unpushed changes
 - use `trigger` for webhook-based development flows
 - use `workflow execute` for non-webhook workflows when you have a configured local backend
 

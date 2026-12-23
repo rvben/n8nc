@@ -70,6 +70,7 @@ n8nc ls                            List remote workflows
 n8nc get <id-or-name>              Fetch and print a workflow
 n8nc pull <id-or-name>             Pull a workflow into the repo
 n8nc pull --all [--active]         Pull all workflows
+n8nc pull <id-or-name> --force     Discard unpushed local changes
 n8nc push <file>                   Push a tracked workflow back
 n8nc push --all                    Push all modified tracked workflows
 n8nc activate <id-or-name>         Activate a workflow
@@ -158,6 +159,7 @@ n8nc workflow execute "Nightly Digest" --instance prod --input '{"dryRun":true}'
 - **Agent-safe** -- every command supports `--json` with structured envelopes
 - **Deterministic** -- workflows are canonicalized before storage and hashing
 - **Safe push** -- refuses to overwrite remote changes since the last pull
+- **Safe pull** -- leaves files with unpushed changes alone unless `--force` is given
 - **Sensitive-data aware** -- scans for inline secrets on pull, push, and validate
 - **Honest execution** -- `trigger` is for webhooks; `workflow execute` delegates to a configured backend
 

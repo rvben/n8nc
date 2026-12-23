@@ -2,7 +2,8 @@
 //!
 //! It serves the workflow routes of the public API (`/api/v1`): cursor-paged
 //! listing with at most 250 items a page, read, create, replace, delete,
-//! activate and deactivate. Any other route is recorded and fails the test.
+//! activate and deactivate, plus the archive routes of the editor's internal API
+//! (`/rest`). Any other route is recorded and fails the test.
 //!
 //! Taken from the repo and not verified against a live instance here:
 //! - responses are bare workflow objects, lists are `{data, nextCursor}`;
@@ -79,6 +80,21 @@ fn writable_body(request: &Request) -> Result<Map<String, Value>, &'static str> 
 impl Respond for Api {
     fn respond(&self, request: &Request) -> ResponseTemplate {
         let mut state = self.0.lock().expect("state");
+        let path = request.url.path().to_string();
+        let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+        // The internal routes authenticate with a session, not the API key.
+        if let ("POST", ["rest", "workflows", id, verb @ ("archive" | "unarchive")]) =
+            (request.method.as_str(), parts.as_slice())
+        {
+            let Some(at) = state.position(id) else {
+                return reply(404, json!({ "message": "Not Found" }));
+            };
+            state.workflows[at]["isArchived"] = (*verb == "archive").into();
+            if *verb == "archive" {
+                state.workflows[at]["active"] = false.into();
+            }
+            return reply(200, json!({ "data": state.workflows[at] }));
+        }
         if request
             .headers
             .get("x-n8n-api-key")
@@ -87,8 +103,6 @@ impl Respond for Api {
             return reply(401, json!({ "message": "unauthorized" }));
         }
         let method = request.method.as_str();
-        let path = request.url.path().to_string();
-        let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
         let missing = || reply(404, json!({ "message": "Not Found" }));
         match (method, parts.as_slice()) {
             ("GET", ["api", "v1", "workflows"]) => {
@@ -265,7 +279,7 @@ impl<'a> Repo<'a> {
         }
     }
 
-    fn run(&self, args: &[&str]) -> (bool, Value) {
+    fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::cargo_bin("n8nc").expect("n8nc binary");
         command
             .env_clear()
@@ -274,13 +288,32 @@ impl<'a> Repo<'a> {
                 "DBUS_SESSION_BUS_ADDRESS",
                 format!("unix:path={}", self.dir.path().join("no-bus").display()),
             )
-            .arg("--json")
             .arg("--repo-root")
             .arg(self.dir.path())
             .args(args);
         for (alias, _) in &self.instances {
-            command.env(format!("N8NC_TOKEN_{}", alias.to_uppercase()), TOKEN);
+            let alias = alias.to_uppercase();
+            command.env(format!("N8NC_TOKEN_{alias}"), TOKEN);
+            command.env(format!("N8NC_SESSION_COOKIE_{alias}"), "n8n-auth=test");
+            command.env(format!("N8NC_BROWSER_ID_{alias}"), "test-browser");
         }
+        command
+    }
+
+    /// The human-readable output of a command that has to succeed.
+    pub fn text(&self, args: &[&str]) -> String {
+        let mut command = self.command(args);
+        // Piped output is JSON unless text is asked for.
+        command.args(["--output", "text"]);
+        let output = command.output().expect("run n8nc");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{args:?} failed: {stderr}");
+        String::from_utf8(output.stdout).expect("utf8") + &stderr
+    }
+
+    fn run(&self, args: &[&str]) -> (bool, Value) {
+        let mut command = self.command(args);
+        command.arg("--json");
         let output = command.output().expect("run n8nc");
         for (_, instance) in &self.instances {
             instance.assert_only_known_routes();

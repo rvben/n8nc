@@ -10,8 +10,9 @@ use crate::{
     config::{LoadedRepo, resolve_instance_alias},
     error::AppError,
     repo::{
-        LocalWorkflowState, StoredWorkflow, cache_snapshot_path, find_existing_workflow_path,
-        load_meta, scan_local_status, sidecar_path_for, store_workflow, workflow_id, workflow_name,
+        LocalWorkflowState, StoredWorkflow, UnsavedFile, cache_snapshot_path,
+        find_existing_workflow_path, find_unsaved_file, load_meta, scan_local_status,
+        sidecar_path_for, store_workflow, workflow_id, workflow_name,
     },
     validate::sensitive_data_diagnostics,
 };
@@ -36,6 +37,10 @@ struct BatchPullResult {
     diagnostics: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hint: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -61,6 +66,8 @@ struct BatchPruneKept {
 enum PullOneResult {
     Pulled(StoredWorkflow),
     Unchanged(PathBuf),
+    /// Left alone because overwriting it could lose local changes.
+    Kept(UnsavedFile),
 }
 
 pub(crate) async fn cmd_pull(context: &Context, args: PullArgs) -> Result<(), AppError> {
@@ -76,6 +83,16 @@ pub(crate) async fn cmd_pull(context: &Context, args: PullArgs) -> Result<(), Ap
     let alias = resolve_instance_alias(&repo, args.remote.instance.as_deref(), "pull")?;
     let (client, _, _) = remote_client(&repo, Some(&alias), "pull")?;
     let workflow = client.resolve_workflow(&identifier).await?;
+    if !args.force
+        && let Some(unsaved) = find_unsaved_file(&repo, &alias, &workflow)?
+    {
+        let id = workflow_id(&workflow).unwrap_or_default();
+        return Err(AppError::conflict(
+            "pull",
+            format!("{}. Nothing was changed.", unsaved.describe(&repo)),
+        )
+        .with_hint(unsaved.pull_hint(&repo, &alias, &id)));
+    }
     let stored = store_workflow(&repo, &alias, &workflow)?;
     let warnings = sensitive_data_diagnostics(&stored.workflow_path)?;
     let warning_count = warnings.len();
@@ -135,13 +152,14 @@ async fn cmd_pull_all(context: &Context, args: PullArgs) -> Result<(), AppError>
     let mut pulled_count: usize = 0;
     let mut unchanged_count: usize = 0;
     let mut failed_count: usize = 0;
+    let mut kept_count: usize = 0;
     let mut total_warning_count: usize = 0;
 
     for list_entry in &workflows {
         let wf_id = workflow_id(list_entry).unwrap_or_default();
         let wf_name = workflow_name(list_entry).unwrap_or_else(|| "<unnamed>".to_string());
 
-        match pull_one_workflow(&repo, &client, &alias, &wf_id).await {
+        match pull_one_workflow(&repo, &client, &alias, &wf_id, args.force).await {
             Ok(PullOneResult::Pulled(stored)) => {
                 let warnings =
                     sensitive_data_diagnostics(&stored.workflow_path).unwrap_or_default();
@@ -163,6 +181,8 @@ async fn cmd_pull_all(context: &Context, args: PullArgs) -> Result<(), AppError>
                     warning_count: wc,
                     diagnostics: if wc > 0 { Some(json!(warnings)) } else { None },
                     error: None,
+                    reason: None,
+                    hint: None,
                 });
                 pulled_count += 1;
             }
@@ -181,8 +201,29 @@ async fn cmd_pull_all(context: &Context, args: PullArgs) -> Result<(), AppError>
                     warning_count: 0,
                     diagnostics: None,
                     error: None,
+                    reason: None,
+                    hint: None,
                 });
                 unchanged_count += 1;
+            }
+            Ok(PullOneResult::Kept(unsaved)) => {
+                let reason = unsaved.describe(&repo);
+                let hint = unsaved.pull_hint(&repo, &alias, &wf_id);
+                print_message(context, &format!("Kept {wf_id}: {reason}. {hint}"));
+
+                results.push(BatchPullResult {
+                    workflow_id: wf_id,
+                    name: wf_name,
+                    status: "kept",
+                    workflow_path: Some(unsaved.path),
+                    meta_path: None,
+                    warning_count: 0,
+                    diagnostics: None,
+                    error: None,
+                    reason: Some(reason),
+                    hint: Some(hint),
+                });
+                kept_count += 1;
             }
             Err(err) => {
                 print_message(context, &format!("Failed {}: {}", wf_id, err.message));
@@ -196,6 +237,8 @@ async fn cmd_pull_all(context: &Context, args: PullArgs) -> Result<(), AppError>
                     warning_count: 0,
                     diagnostics: None,
                     error: Some(err.message),
+                    reason: None,
+                    hint: None,
                 });
                 failed_count += 1;
             }
@@ -297,7 +340,8 @@ async fn cmd_pull_all(context: &Context, args: PullArgs) -> Result<(), AppError>
     print_message(
         context,
         &format!(
-            "Pulled: {pulled_count}, Unchanged: {unchanged_count}, Failed: {failed_count}, Pruned: {pruned_count}, Kept: {prune_kept_count}"
+            "Pulled: {pulled_count}, Unchanged: {unchanged_count}, Failed: {failed_count}, Pruned: {pruned_count}, Kept: {}",
+            kept_count + prune_kept_count
         ),
     );
 
@@ -307,6 +351,7 @@ async fn cmd_pull_all(context: &Context, args: PullArgs) -> Result<(), AppError>
         "pulled": pulled_count,
         "unchanged": unchanged_count,
         "failed": failed_count,
+        "kept": kept_count,
         "pruned": pruned_count,
         "warning_count": total_warning_count,
         "results": results,
@@ -356,6 +401,7 @@ async fn pull_one_workflow(
     client: &ApiClient,
     alias: &str,
     wf_id: &str,
+    force: bool,
 ) -> Result<PullOneResult, AppError> {
     let response = client
         .get_workflow_by_id(wf_id)
@@ -365,7 +411,16 @@ async fn pull_one_workflow(
     let canonical = canonicalize_workflow(&workflow)?;
     let remote_hash = hash_value(&canonical)?;
 
-    if let Some(existing_path) = find_existing_workflow_path(repo, alias, wf_id) {
+    let unsaved = find_unsaved_file(repo, alias, &workflow)?;
+    let edited = unsaved.is_some();
+    if let Some(unsaved) = unsaved
+        && !force
+    {
+        return Ok(PullOneResult::Kept(unsaved));
+    }
+
+    // A forced pull replaces local changes even when the instance has none.
+    if !edited && let Some(existing_path) = find_existing_workflow_path(repo, alias, wf_id) {
         let meta_path = sidecar_path_for(&existing_path);
         if let Ok(meta) = load_meta(&meta_path, "pull")
             && meta.remote_hash == remote_hash

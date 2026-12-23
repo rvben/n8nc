@@ -121,7 +121,14 @@ pub(crate) async fn cmd_push(context: &Context, args: PushArgs) -> Result<(), Ap
                 local_hash, meta.remote_hash, remote_hash
             ),
         )
-        .with_suggestion("Run `n8nc pull <id>` again before pushing."));
+        .with_suggestion(if local_hash == meta.remote_hash {
+            format!("Run `n8nc pull {} --instance {alias}` again before pushing.", meta.workflow_id)
+        } else {
+            format!(
+                "Copy your changes aside, run `n8nc pull {} --instance {alias} --force`, then apply them again.",
+                meta.workflow_id
+            )
+        }));
     }
 
     if local_hash == meta.remote_hash {
@@ -147,7 +154,7 @@ pub(crate) async fn cmd_push(context: &Context, args: PushArgs) -> Result<(), Ap
             ),
         )
         .with_suggestion(
-            "Use `activate`/`deactivate` for workflow state changes, or re-pull after editing unsupported fields in n8n.",
+            "Use `activate`/`deactivate` for workflow state changes, or copy your changes aside and `pull --force` after editing unsupported fields in n8n.",
         ));
     }
 
@@ -489,7 +496,14 @@ async fn push_one_workflow(
                 local_hash, meta.remote_hash, remote_hash
             ),
         )
-        .with_suggestion("Run `n8nc pull <id>` again before pushing."));
+        .with_suggestion(if local_hash == meta.remote_hash {
+            format!("Run `n8nc pull {} --instance {alias}` again before pushing.", meta.workflow_id)
+        } else {
+            format!(
+                "Copy your changes aside, run `n8nc pull {} --instance {alias} --force`, then apply them again.",
+                meta.workflow_id
+            )
+        }));
     }
 
     if local_hash == meta.remote_hash {
@@ -505,7 +519,7 @@ async fn push_one_workflow(
             ),
         )
         .with_suggestion(
-            "Use `activate`/`deactivate` for workflow state changes, or re-pull after editing unsupported fields in n8n.",
+            "Use `activate`/`deactivate` for workflow state changes, or copy your changes aside and `pull --force` after editing unsupported fields in n8n.",
         ));
     }
 

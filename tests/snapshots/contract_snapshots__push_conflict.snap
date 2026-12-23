@@ -6,6 +6,6 @@ expression: json
   "error": {
     "kind": "conflict",
     "message": "[ERROR_MSG]",
-    "hint": "Run `n8nc pull <id>` again before pushing."
+    "hint": "Copy your changes aside, run `n8nc pull wf-1 --instance mock --force`, then apply them again."
   }
 }
