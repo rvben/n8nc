@@ -3538,7 +3538,25 @@ async fn pull_all_prune_removes_locally_tracked_workflows_deleted_remotely() {
 
     // Pre-populate two tracked workflows locally
     let wf1_path = write_tracked_workflow(repo.path(), "mock", "wf-1", "Alpha");
-    let wf2_path = write_tracked_workflow(repo.path(), "mock", "wf-2", "Beta");
+    // wf-2 is pulled for real, so its sidecar records the hash of what is on
+    // disk; only an unedited file may be pruned.
+    Mock::given(method("GET"))
+        .and(path("/api/v1/workflows/wf-2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": workflow_fixture("wf-2", "Beta", false)
+        })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    base_command(repo.path())
+        .arg("pull")
+        .arg("wf-2")
+        .assert()
+        .success();
+    let wf2_path = repo
+        .path()
+        .join("workflows")
+        .join("beta--wf-2.workflow.json");
     assert!(wf1_path.exists());
     assert!(wf2_path.exists());
 

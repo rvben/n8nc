@@ -254,3 +254,94 @@ async fn switching_a_workflow_on_one_instance_leaves_the_others_file_alone() {
     assert_eq!(mock.get("wf-1")["active"], false);
     assert_eq!((json_file(&meta), json_file(&file)), tracked);
 }
+
+fn files(ids: &[&str]) -> Vec<String> {
+    let mut names: Vec<String> = ids
+        .iter()
+        .flat_map(|id| {
+            [
+                format!("{id}--{id}.meta.json"),
+                format!("{id}--{id}.workflow.json"),
+            ]
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+#[tokio::test]
+async fn prune_keeps_the_workflows_a_filter_left_out() {
+    let instance = Instance::start().await;
+    instance.seed(workflow("on", "on", true));
+    instance.seed(workflow("off", "off", false));
+    let repo = Repo::new(&[("mock", &instance)]);
+    repo.ok(&["pull", "--all"]);
+
+    for filter in ["--active", "--inactive"] {
+        let report = repo.ok(&["pull", "--all", filter, "--prune"]);
+        assert_eq!(report["pruned"], 0, "{filter}: {report}");
+        assert_eq!(repo.tracked(), files(&["off", "on"]), "{filter}");
+    }
+
+    // A workflow that is gone is pruned whichever filter is in use.
+    repo.ok(&["workflow", "rm", "off", "--yes", "--keep-local"]);
+    let report = repo.ok(&["pull", "--all", "--active", "--prune"]);
+    assert_eq!(report["pruned"], 1, "{report}");
+    assert_eq!(repo.tracked(), files(&["on"]));
+}
+
+#[tokio::test]
+async fn prune_keeps_a_workflow_an_incomplete_listing_left_out() {
+    let instance = Instance::start().await;
+    instance.seed(workflow("seen", "seen", false));
+    instance.seed(workflow("missed", "missed", false));
+    let repo = Repo::new(&[("mock", &instance)]);
+    repo.ok(&["pull", "--all"]);
+
+    instance.leave_out_of_listing("missed");
+    let report = repo.ok(&["pull", "--all", "--prune"]);
+    assert_eq!(report["pruned"], 0, "{report}");
+    assert_eq!(repo.tracked(), files(&["missed", "seen"]));
+}
+
+#[tokio::test]
+async fn prune_keeps_a_file_when_the_deletion_cannot_be_confirmed() {
+    let instance = Instance::start().await;
+    instance.seed(workflow("unsure", "unsure", false));
+    let repo = Repo::new(&[("mock", &instance)]);
+    repo.ok(&["pull", "--all"]);
+
+    instance.leave_out_of_listing("unsure");
+    instance.fail_reads_of("unsure");
+    let error = repo.fails(&["pull", "--all", "--prune"]);
+    assert_eq!(error["kind"], "api", "{error}");
+    assert_eq!(
+        error["message"],
+        "Kept 1 local file(s): the instance could not be asked whether their workflows still exist."
+    );
+    assert_eq!(repo.tracked(), files(&["unsure"]));
+}
+
+#[tokio::test]
+async fn prune_keeps_a_file_with_unpushed_edits() {
+    let instance = Instance::start().await;
+    instance.seed(workflow("edited", "edited", false));
+    instance.seed(workflow("plain", "plain", false));
+    let repo = Repo::new(&[("mock", &instance)]);
+    repo.ok(&["pull", "--all"]);
+    let file = "workflows/edited--edited.workflow.json";
+    repo.ok(&["node", "set", file, "Start", "value", "mine"]);
+    for id in ["edited", "plain"] {
+        repo.ok(&["workflow", "rm", id, "--yes", "--keep-local"]);
+    }
+
+    let report = repo.ok(&["pull", "--all", "--prune"]);
+    assert_eq!(report["pruned"], 1, "{report}");
+    assert_eq!(report["prune_kept"], 1, "{report}");
+    assert_eq!(report["prune_kept_results"][0]["workflow_id"], "edited");
+    assert_eq!(repo.tracked(), files(&["edited"]));
+    assert_eq!(
+        json_file(&repo.path(file))["nodes"][0]["parameters"]["value"],
+        "mine"
+    );
+}

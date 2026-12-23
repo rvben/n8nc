@@ -140,6 +140,8 @@ That snapshot is refreshed on `pull` and successful `push`.
 
 `pull --all` batch-pulls every workflow from the remote instance. It fetches each workflow, canonicalizes and hashes the payload, and skips the disk write when the local sidecar already records a matching `remote_hash`. Optional `--active` and `--inactive` filters restrict which workflows are listed. Individual fetch failures are collected and reported without aborting the batch. When any workflow fails, `pull --all` returns exit code `6` with the full results in the JSON `data` field.
 
+`--prune` removes the tracked files of workflows that no longer exist on the instance. A file whose workflow is absent from the listing is deleted only after a lookup by ID returns not found, so `--active` and `--inactive` do not widen what is removed. A file with changes that were never pushed, or whose sidecar cannot show that it has none, is kept and reported in `prune_kept_results`. When a lookup fails, the file is kept and `pull --all` returns an error.
+
 ## 4. Credentials
 
 Credentials are resolved in this order:

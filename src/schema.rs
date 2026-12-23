@@ -248,6 +248,8 @@ fn output_fields_for(path: &str) -> Vec<Value> {
             json!({"name": "pruned", "type": "integer | null"}),
             json!({"name": "results", "type": "array | null"}),
             json!({"name": "pruned_results", "type": "array | null"}),
+            json!({"name": "prune_kept", "type": "integer | null"}),
+            json!({"name": "prune_kept_results", "type": "array | null"}),
         ],
         // push: single-workflow path and --all path share common top-level fields
         "push" => vec![

@@ -46,6 +46,17 @@ struct BatchPruneResult {
     workflow_path: PathBuf,
 }
 
+/// A local file whose workflow the listing did not include and which prune left
+/// in place.
+#[derive(Debug, Serialize)]
+struct BatchPruneKept {
+    workflow_id: String,
+    name: String,
+    instance: String,
+    workflow_path: PathBuf,
+    reason: String,
+}
+
 #[derive(Debug)]
 enum PullOneResult {
     Pulled(StoredWorkflow),
@@ -191,10 +202,14 @@ async fn cmd_pull_all(context: &Context, args: PullArgs) -> Result<(), AppError>
         }
     }
 
-    // Prune local tracked workflows that no longer exist on the remote
+    // Prune local tracked workflows that no longer exist on the remote. Absence
+    // from the listing only nominates a file: the listing may be filtered or
+    // stop short, so each one is looked up by ID before anything is deleted.
     let mut pruned_results: Vec<BatchPruneResult> = Vec::new();
+    let mut prune_kept_results: Vec<BatchPruneKept> = Vec::new();
+    let mut unconfirmed_count: usize = 0;
     if args.prune {
-        let remote_ids: BTreeSet<String> = workflows.iter().filter_map(workflow_id).collect();
+        let listed_ids: BTreeSet<String> = workflows.iter().filter_map(workflow_id).collect();
 
         let local_statuses = scan_local_status(&repo, &[])?;
         for entry in &local_statuses {
@@ -215,7 +230,7 @@ async fn cmd_pull_all(context: &Context, args: PullArgs) -> Result<(), AppError>
                 continue;
             }
 
-            if remote_ids.contains(wf_id) {
+            if listed_ids.contains(wf_id) {
                 continue;
             }
 
@@ -224,6 +239,37 @@ async fn cmd_pull_all(context: &Context, args: PullArgs) -> Result<(), AppError>
                 .clone()
                 .unwrap_or_else(|| "<unnamed>".to_string());
             let workflow_path = entry.file.clone();
+
+            let keep_reason = match client.workflow_exists(wf_id).await {
+                Ok(true) => continue,
+                Ok(false) if entry.local_hash == entry.recorded_hash => None,
+                // The hashes also differ when the sidecar was written by a
+                // version that canonicalized differently; `detail` says so.
+                Ok(false) => Some(match (entry.state, &entry.detail) {
+                    (LocalWorkflowState::Invalid, Some(detail)) => format!(
+                        "deleted on the instance, but the local file cannot be checked for unpushed changes: {detail}"
+                    ),
+                    _ => "deleted on the instance, but the local file has changes that were never pushed"
+                        .to_string(),
+                }),
+                Err(err) => {
+                    unconfirmed_count += 1;
+                    Some(format!("could not confirm the deletion: {}", err.message))
+                }
+            };
+
+            if let Some(reason) = keep_reason {
+                print_message(context, &format!("Kept {wf_id}: {reason}"));
+                prune_kept_results.push(BatchPruneKept {
+                    workflow_id: wf_id.clone(),
+                    name: wf_name,
+                    instance: alias.clone(),
+                    workflow_path,
+                    reason,
+                });
+                continue;
+            }
+
             let meta_path = sidecar_path_for(&workflow_path);
             let cache_path = cache_snapshot_path(&repo.root, &alias, wf_id);
 
@@ -245,12 +291,13 @@ async fn cmd_pull_all(context: &Context, args: PullArgs) -> Result<(), AppError>
         }
     }
     let pruned_count = pruned_results.len();
+    let prune_kept_count = prune_kept_results.len();
 
     print_message(context, "---");
     print_message(
         context,
         &format!(
-            "Pulled: {pulled_count}, Unchanged: {unchanged_count}, Failed: {failed_count}, Pruned: {pruned_count}"
+            "Pulled: {pulled_count}, Unchanged: {unchanged_count}, Failed: {failed_count}, Pruned: {pruned_count}, Kept: {prune_kept_count}"
         ),
     );
 
@@ -264,6 +311,8 @@ async fn cmd_pull_all(context: &Context, args: PullArgs) -> Result<(), AppError>
         "warning_count": total_warning_count,
         "results": results,
         "pruned_results": pruned_results,
+        "prune_kept": prune_kept_count,
+        "prune_kept_results": prune_kept_results,
     });
 
     if failed_count > 0 {
@@ -278,6 +327,19 @@ async fn cmd_pull_all(context: &Context, args: PullArgs) -> Result<(), AppError>
             format!(
                 "{failed_count} of {} workflow(s) failed to pull.",
                 results.len()
+            ),
+        ));
+    }
+
+    if unconfirmed_count > 0 {
+        if context.json {
+            emit_json("pull", &data).ok();
+        }
+        return Err(AppError::api(
+            "pull",
+            "pull.prune_unconfirmed",
+            format!(
+                "Kept {unconfirmed_count} local file(s): the instance could not be asked whether their workflows still exist."
             ),
         ));
     }

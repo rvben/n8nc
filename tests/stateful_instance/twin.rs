@@ -34,6 +34,8 @@ struct State {
     workflows: Vec<Value>,
     created: usize,
     unknown: Vec<String>,
+    unlisted: Vec<String>,
+    unreadable: Vec<String>,
 }
 
 impl State {
@@ -108,6 +110,7 @@ impl Respond for Api {
                     .workflows
                     .iter()
                     .filter(|item| active.is_none_or(|want| item["active"] == want))
+                    .filter(|item| !state.unlisted.iter().any(|id| item["id"] == *id))
                     .collect();
                 let page: Vec<&Value> = matches.iter().skip(offset).take(limit).copied().collect();
                 let next = offset + page.len();
@@ -126,6 +129,9 @@ impl Respond for Api {
                     reply(200, workflow)
                 }
             },
+            ("GET", ["api", "v1", "workflows", id]) if state.unreadable.iter().any(|x| x == id) => {
+                reply(500, json!({ "message": "read failed" }))
+            }
             ("GET", ["api", "v1", "workflows", id]) => match state.position(id) {
                 Some(at) => reply(200, state.workflows[at].clone()),
                 None => missing(),
@@ -213,6 +219,16 @@ impl Instance {
         let mut state = self.state.lock().expect("state");
         let at = state.position(id).expect("workflow to edit");
         change(&mut state.workflows[at]);
+    }
+
+    /// A listing that stops short: the workflow exists but no page holds it.
+    pub fn leave_out_of_listing(&self, id: &str) {
+        self.state.lock().expect("state").unlisted.push(id.into());
+    }
+
+    /// Reading this one workflow fails on the server.
+    pub fn fail_reads_of(&self, id: &str) {
+        self.state.lock().expect("state").unreadable.push(id.into());
     }
 
     fn assert_only_known_routes(&self) {

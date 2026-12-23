@@ -448,6 +448,22 @@ impl ApiClient {
             .await
     }
 
+    /// Whether the instance still has this workflow. Only a 404 counts as gone:
+    /// any other failure is an error, so a caller never takes "could not ask"
+    /// for "deleted".
+    pub async fn workflow_exists(&self, workflow_id: &str) -> Result<bool, AppError> {
+        let (status, body) = self
+            .send_api_request(Method::GET, &format!("workflows/{workflow_id}"), &[], None)
+            .await?;
+        if status == StatusCode::NOT_FOUND {
+            return Ok(false);
+        }
+        if !status.is_success() {
+            return Err(self.status_error(status, &body));
+        }
+        Ok(true)
+    }
+
     pub async fn get_execution(
         &self,
         execution_id: &str,
@@ -928,13 +944,13 @@ impl ApiClient {
             })
     }
 
-    async fn request_json_optional(
+    async fn send_api_request(
         &self,
         method: Method,
         path: &str,
         query: &[(String, String)],
         body: Option<&Value>,
-    ) -> Result<Option<Value>, AppError> {
+    ) -> Result<(StatusCode, String), AppError> {
         let mut url = self.api_base.clone();
         url.path_segments_mut()
             .map_err(|_| {
@@ -968,19 +984,34 @@ impl ApiClient {
                 format!("Failed to read n8n response: {}", with_causes(&err)),
             )
         })?;
+        Ok((status, body))
+    }
+
+    fn status_error(&self, status: StatusCode, body: &str) -> AppError {
+        let message = parse_error_message(body)
+            .unwrap_or_else(|| format!("n8n returned HTTP {}.", status.as_u16()));
+        AppError::api(
+            self.command,
+            format!("api.http_{}", status.as_u16()),
+            message,
+        )
+    }
+
+    async fn request_json_optional(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(String, String)],
+        body: Option<&Value>,
+    ) -> Result<Option<Value>, AppError> {
+        let (status, body) = self.send_api_request(method, path, query, body).await?;
 
         if status == StatusCode::NOT_FOUND {
             return Ok(None);
         }
 
         if !status.is_success() {
-            let message = parse_error_message(&body)
-                .unwrap_or_else(|| format!("n8n returned HTTP {}.", status.as_u16()));
-            return Err(AppError::api(
-                self.command,
-                format!("api.http_{}", status.as_u16()),
-                message,
-            ));
+            return Err(self.status_error(status, &body));
         }
 
         if body.trim().is_empty() {
