@@ -24,8 +24,9 @@ use crate::{
         probe_execute_backend,
     },
     repo::{
-        cache_snapshot_path, find_existing_workflow_path, load_meta, load_workflow_file,
-        sidecar_path_for, store_workflow, workflow_active, workflow_id, workflow_name,
+        cache_snapshot_path, find_existing_workflow_path, find_untracked_workflow_path, load_meta,
+        load_workflow_file, sidecar_path_for, store_workflow, workflow_active, workflow_id,
+        workflow_name,
     },
     tree,
     validate::sensitive_data_diagnostics,
@@ -477,7 +478,15 @@ async fn cmd_workflow_create(context: &Context, args: WorkflowCreateArgs) -> Res
         .await?
     };
 
-    let stored = store_workflow(&repo, &alias, &created)?;
+    let stored = store_workflow(&repo, &alias, &created).map_err(|mut err| {
+        err.message = format!(
+            "Workflow `{created_id}` was created on instance `{alias}` but not stored: {}",
+            err.message
+        );
+        err.with_hint(format!(
+            "Do not run create again. Rename the workflow in n8n, then `n8nc pull {created_id} --instance {alias}`."
+        ))
+    })?;
     let (source_removed, cleanup_warning) =
         finalize_created_workflow_source(&repo, &source_path, &stored.workflow_path);
 
@@ -915,19 +924,10 @@ async fn remove_workflow_by_identifier(
 
     let removed_paths = if args.keep_local {
         Vec::new()
-    } else if let Some(path) = find_existing_workflow_path(&repo, &wf_id) {
-        let meta_path = sidecar_path_for(&path);
-        let meta_instance = if meta_path.exists() {
-            Some(load_meta(&meta_path, "workflow")?.instance)
-        } else {
-            Some(alias.clone())
-        };
-        remove_local_workflow_artifacts(
-            Some(&repo.root),
-            &path,
-            meta_instance.as_deref(),
-            Some(&wf_id),
-        )?
+    } else if let Some(path) = find_existing_workflow_path(&repo, &alias, &wf_id)
+        .or_else(|| find_untracked_workflow_path(&repo, &wf_id))
+    {
+        remove_local_workflow_artifacts(Some(&repo.root), &path, Some(&alias), Some(&wf_id))?
     } else {
         Vec::new()
     };

@@ -317,6 +317,20 @@ impl<'a> Repo<'a> {
         self.dir.path().join(name)
     }
 
+    /// Every tracked file and cache snapshot, with its bytes.
+    pub fn snapshot(&self) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        ["workflows", ".n8n/cache"]
+            .iter()
+            .filter_map(|dir| fs::read_dir(self.path(dir)).ok())
+            .flatten()
+            .map(|entry| {
+                let path = entry.expect("entry").path();
+                let bytes = fs::read(&path).expect("read file");
+                (path, bytes)
+            })
+            .collect()
+    }
+
     /// Names of the files in `workflows/`, sorted.
     pub fn tracked(&self) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(self.path("workflows"))

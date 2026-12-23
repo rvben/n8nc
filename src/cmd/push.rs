@@ -10,7 +10,7 @@ use crate::{
     error::AppError,
     repo::{
         LocalWorkflowState, StoredWorkflow, load_meta, load_workflow_file, scan_local_status,
-        sidecar_path_for, store_workflow, workflow_id,
+        sidecar_path_for, store_target, store_workflow, workflow_id, workflow_name,
     },
     validate::sensitive_data_diagnostics,
 };
@@ -164,6 +164,8 @@ pub(crate) async fn cmd_push(context: &Context, args: PushArgs) -> Result<(), Ap
     }
 
     let (payload, stripped_settings) = workflow_update_payload(&workflow)?;
+    let name = workflow_name(&canonical).unwrap_or_else(|| "workflow".to_string());
+    store_target(&repo, &alias, &meta.workflow_id, &name)?;
     client.update_workflow(&meta.workflow_id, &payload).await?;
     let updated = fetch_workflow_required(
         &client,
@@ -520,6 +522,8 @@ async fn push_one_workflow(
     }
 
     let (payload, stripped_settings) = workflow_update_payload(&workflow)?;
+    let name = workflow_name(&canonical).unwrap_or_else(|| "workflow".to_string());
+    store_target(repo, &alias, &meta.workflow_id, &name)?;
     client.update_workflow(&meta.workflow_id, &payload).await?;
     let updated = fetch_workflow_required(
         &client,

@@ -120,6 +120,8 @@ workflows/<slug>--<workflow_id>.meta.json
 
 The path is intentionally environment-neutral, but the sidecar binds the file to the instance it came from. That keeps the Git history of a single instance clean while making the current scope explicit.
 
+A command only reuses, renames, refreshes or removes a tracked file whose sidecar names the same instance and workflow ID. Two instances can hold workflows with the same ID; when their names also match they map to one path, and the command that would take over the other instance's file fails with exit code `12` without changing the repo. `push` checks this before writing to the instance. `workflow create` learns the ID only from the instance, so it reports the created workflow as not stored.
+
 `workflow new` creates a local `.workflow.json` draft without a sidecar. `workflow create` takes a sidecar-free local file, creates it remotely, writes the tracked workflow file plus sidecar, and removes the original in-repo draft when the tracked target path changes.
 
 New drafts and create payloads fill in these workflow settings when they are missing:

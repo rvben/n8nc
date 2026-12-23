@@ -260,20 +260,66 @@ pub fn collect_workflow_artifacts(
     Ok((workflow_files, meta_files))
 }
 
-pub fn find_existing_workflow_path(repo: &LoadedRepo, workflow_id: &str) -> Option<PathBuf> {
-    let workflow_dir = workflow_dir(&repo.root, &repo.config);
-    WalkDir::new(workflow_dir)
+/// The file in the repo that tracks `workflow_id` of `instance`. Instances can
+/// share workflow IDs, so the ID alone does not identify a file.
+pub fn find_existing_workflow_path(
+    repo: &LoadedRepo,
+    instance: &str,
+    workflow_id: &str,
+) -> Option<PathBuf> {
+    find_tracked_workflows_by_id(repo, workflow_id)
+        .into_iter()
+        .find(|path| {
+            load_meta(&sidecar_path_for(path), "store")
+                .is_ok_and(|meta| meta.instance == instance && meta.workflow_id == workflow_id)
+        })
+}
+
+/// A file named for `workflow_id` that has no sidecar, so no instance owns it.
+pub fn find_untracked_workflow_path(repo: &LoadedRepo, workflow_id: &str) -> Option<PathBuf> {
+    let suffix = format!("--{workflow_id}.workflow.json");
+    WalkDir::new(workflow_dir(&repo.root, &repo.config))
         .into_iter()
         .filter_map(Result::ok)
-        .find_map(|entry| {
-            let path = entry.path();
-            let name = path.file_name()?.to_str()?;
-            if name.ends_with(&format!("--{workflow_id}.workflow.json")) {
-                Some(path.to_path_buf())
-            } else {
-                None
-            }
+        .map(walkdir::DirEntry::into_path)
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with(&suffix))
+                && !sidecar_path_for(path).exists()
         })
+}
+
+/// The path a workflow is stored at. Refuses a path whose sidecar belongs to
+/// another instance. Commands that write to the instance first call this before
+/// writing, so that a refusal leaves both sides as they were.
+pub fn store_target(
+    repo: &LoadedRepo,
+    instance: &str,
+    workflow_id: &str,
+    workflow_name: &str,
+) -> Result<PathBuf, AppError> {
+    let file_name = format!("{}--{workflow_id}.workflow.json", slugify(workflow_name));
+    let target_path = workflow_dir(&repo.root, &repo.config).join(file_name);
+    if let Ok(meta) = load_meta(&sidecar_path_for(&target_path), "store")
+        && meta.instance != instance
+    {
+        let shown = target_path
+            .strip_prefix(&repo.root)
+            .unwrap_or(&target_path)
+            .display();
+        return Err(AppError::conflict(
+            "store",
+            format!(
+                "{shown} tracks workflow `{}` of instance `{}`, and workflow `{workflow_id}` of instance `{instance}` has the same file name. Nothing in the repo was changed.",
+                meta.workflow_id, meta.instance
+            ),
+        )
+        .with_hint(
+            "Rename one of the two workflows, or keep each instance in its own repository.",
+        ));
+    }
+    Ok(target_path)
 }
 
 /// Find tracked workflow files whose slug (the `<slug>` in
@@ -337,9 +383,8 @@ pub fn store_workflow(
         )
     })?;
 
-    let file_name = format!("{}--{}.workflow.json", slugify(&workflow_name), workflow_id);
-    let target_path = workflow_dir(&repo.root, &repo.config).join(file_name);
-    if let Some(existing) = find_existing_workflow_path(repo, &workflow_id)
+    let target_path = store_target(repo, instance, &workflow_id, &workflow_name)?;
+    if let Some(existing) = find_existing_workflow_path(repo, instance, &workflow_id)
         && existing != target_path
     {
         let existing_meta = sidecar_path_for(&existing);

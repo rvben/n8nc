@@ -236,6 +236,156 @@ async fn switching_a_workflow_on_one_instance_leaves_the_others_file_alone() {
     assert_eq!((json_file(&meta), json_file(&file)), tracked);
 }
 
+fn pair(name: &str) -> [String; 2] {
+    [
+        format!("{name}--wf-1.meta.json"),
+        format!("{name}--wf-1.workflow.json"),
+    ]
+}
+
+fn assert_names_both(message: &Value, path: &str) {
+    let message = message.as_str().expect("message");
+    for part in [path, "`mock`", "`other`"] {
+        assert!(message.contains(part), "{part} missing from: {message}");
+    }
+}
+
+#[tokio::test]
+async fn pull_does_not_overwrite_the_file_of_another_instance() {
+    for other_value in ["before", "other"] {
+        let mock = Instance::start().await;
+        let other = Instance::start().await;
+        mock.seed(workflow("wf-1", "One", false));
+        other.seed(with_value(workflow("wf-1", "One", false), other_value));
+        let repo = Repo::new(&[("mock", &mock), ("other", &other)]);
+        repo.ok(&["pull", "wf-1"]);
+        let before = repo.snapshot();
+
+        let error = repo.fails(&["pull", "wf-1", "--instance", "other"]);
+        assert_eq!(error["kind"], "conflict", "{error}");
+        assert_names_both(&error["message"], "workflows/one--wf-1.workflow.json");
+        assert_eq!(repo.snapshot(), before, "{other_value}");
+
+        let error = repo.fails(&["pull", "--all", "--instance", "other"]);
+        assert_eq!(
+            error["message"], "1 of 1 workflow(s) failed to pull.",
+            "{other_value}"
+        );
+        assert_eq!(repo.snapshot(), before, "{other_value}");
+    }
+}
+
+#[tokio::test]
+async fn two_instances_keep_their_own_file_when_the_names_differ() {
+    for all in [false, true] {
+        let mock = Instance::start().await;
+        let other = Instance::start().await;
+        mock.seed(workflow("wf-1", "One", false));
+        other.seed(workflow("wf-1", "Two", false));
+        let repo = Repo::new(&[("mock", &mock), ("other", &other)]);
+        let target = if all { "--all" } else { "wf-1" };
+        repo.ok(&["pull", target]);
+        repo.ok(&["pull", target, "--instance", "other"]);
+        assert_eq!(repo.tracked(), [pair("one"), pair("two")].concat());
+
+        // A rename still moves the pulled instance's own file, and only that.
+        other.edit("wf-1", |item| item["name"] = "Three".into());
+        repo.ok(&["pull", target, "--instance", "other"]);
+        assert_eq!(repo.tracked(), [pair("one"), pair("three")].concat());
+
+        // A rename onto the other instance's file name is refused.
+        other.edit("wf-1", |item| item["name"] = "One".into());
+        let before = repo.snapshot();
+        repo.fails(&["pull", target, "--instance", "other"]);
+        assert_eq!(repo.snapshot(), before);
+    }
+}
+
+#[tokio::test]
+async fn activate_and_rm_act_on_the_file_of_the_chosen_instance() {
+    let mock = Instance::start().await;
+    let other = Instance::start().await;
+    mock.seed(workflow("wf-1", "One", false));
+    other.seed(workflow("wf-1", "Two", false));
+    let repo = Repo::new(&[("mock", &mock), ("other", &other)]);
+    repo.ok(&["pull", "wf-1"]);
+    let mock_only = repo.snapshot();
+    repo.ok(&["pull", "wf-1", "--instance", "other"]);
+
+    repo.ok(&["activate", "wf-1", "--instance", "other"]);
+    let file = repo.path("workflows/two--wf-1.workflow.json");
+    assert_eq!(json_file(&file)["active"], true);
+
+    repo.ok(&["workflow", "rm", "wf-1", "--instance", "other", "--yes"]);
+    assert_eq!(repo.snapshot(), mock_only);
+}
+
+#[tokio::test]
+async fn rm_leaves_another_instances_file_when_the_chosen_one_has_none() {
+    let mock = Instance::start().await;
+    let other = Instance::start().await;
+    mock.seed(workflow("wf-1", "One", false));
+    other.seed(workflow("wf-1", "One", false));
+    let repo = Repo::new(&[("mock", &mock), ("other", &other)]);
+    repo.ok(&["pull", "wf-1"]);
+    let before = repo.snapshot();
+
+    repo.ok(&["workflow", "rm", "wf-1", "--instance", "other", "--yes"]);
+    assert!(other.workflows().is_empty());
+    assert_eq!(repo.snapshot(), before);
+}
+
+#[tokio::test]
+async fn push_refuses_a_name_that_is_another_instances_file_before_writing() {
+    for all in [false, true] {
+        let mock = Instance::start().await;
+        let other = Instance::start().await;
+        mock.seed(workflow("wf-1", "One", false));
+        other.seed(workflow("wf-1", "Two", false));
+        let repo = Repo::new(&[("mock", &mock), ("other", &other)]);
+        repo.ok(&["pull", "wf-1"]);
+        repo.ok(&["pull", "wf-1", "--instance", "other"]);
+        let file = "workflows/two--wf-1.workflow.json";
+        let mut edited = json_file(&repo.path(file));
+        edited["name"] = "One".into();
+        fs::write(repo.path(file), edited.to_string()).expect("rename locally");
+        let (remote, local) = (other.workflows(), repo.snapshot());
+
+        if all {
+            let error = repo.fails(&["push", "--all"]);
+            assert_eq!(error["kind"], "api", "{error}");
+        } else {
+            let error = repo.fails(&["push", file]);
+            assert_eq!(error["kind"], "conflict", "{error}");
+            assert_names_both(&error["message"], "workflows/one--wf-1.workflow.json");
+        }
+        assert_eq!(other.workflows(), remote, "all: {all}");
+        assert_eq!(repo.snapshot(), local, "all: {all}");
+    }
+}
+
+/// Both instances number new workflows alike, so the second create lands on the
+/// first one's file name. The ID is only known once the workflow exists.
+#[tokio::test]
+async fn create_does_not_overwrite_the_file_of_another_instance() {
+    let mock = Instance::start().await;
+    let other = Instance::start().await;
+    let repo = Repo::new(&[("mock", &mock), ("other", &other)]);
+    let draft = "workflows/nightly--draft.workflow.json";
+    repo.ok(&["workflow", "new", "Nightly", "--id", "draft"]);
+    repo.ok(&["workflow", "create", draft]);
+    repo.ok(&["workflow", "new", "Nightly", "--id", "draft"]);
+    let before = repo.snapshot();
+
+    let error = repo.fails(&["workflow", "create", draft, "--instance", "other"]);
+    assert_eq!(error["kind"], "conflict", "{error}");
+    assert_names_both(&error["message"], "workflows/nightly--new-1.workflow.json");
+    let message = error["message"].as_str().expect("message");
+    assert!(message.contains("was created"), "{message}");
+    assert_eq!(other.workflows().len(), 1);
+    assert_eq!(repo.snapshot(), before);
+}
+
 fn files(ids: &[&str]) -> Vec<String> {
     let mut names: Vec<String> = ids
         .iter()

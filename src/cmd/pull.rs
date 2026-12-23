@@ -365,7 +365,7 @@ async fn pull_one_workflow(
     let canonical = canonicalize_workflow(&workflow)?;
     let remote_hash = hash_value(&canonical)?;
 
-    if let Some(existing_path) = find_existing_workflow_path(repo, wf_id) {
+    if let Some(existing_path) = find_existing_workflow_path(repo, alias, wf_id) {
         let meta_path = sidecar_path_for(&existing_path);
         if let Ok(meta) = load_meta(&meta_path, "pull")
             && meta.remote_hash == remote_hash

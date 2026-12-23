@@ -6,8 +6,7 @@ use crate::{
     config::resolve_instance_alias,
     error::AppError,
     repo::{
-        find_existing_workflow_path, load_meta, sidecar_path_for, store_workflow, workflow_active,
-        workflow_id, workflow_name,
+        find_existing_workflow_path, store_workflow, workflow_active, workflow_id, workflow_name,
     },
 };
 
@@ -48,14 +47,8 @@ pub(crate) async fn cmd_activation(
         client.deactivate_workflow(&wf_id).await?;
     }
     let current = wait_for_workflow_active_state(&client, &wf_id, command, active).await?;
-    if let Some(path) = find_existing_workflow_path(&repo, &wf_id) {
-        let meta_path = sidecar_path_for(&path);
-        if meta_path.exists() {
-            let meta = load_meta(&meta_path, command)?;
-            if meta.instance == alias {
-                let _ = store_workflow(&repo, &alias, &current)?;
-            }
-        }
+    if find_existing_workflow_path(&repo, &alias, &wf_id).is_some() {
+        let _ = store_workflow(&repo, &alias, &current)?;
     }
     let active_state = workflow_active(&current).unwrap_or(active);
     let webhooks = summarize_workflow_webhooks(&current, Some(base_url.as_str()));
@@ -171,14 +164,8 @@ pub(crate) async fn cmd_archive(
     let (active_after, refetch_ok) = match client.get_workflow_by_id(&wf_id).await {
         Ok(Some(current)) => {
             let active = workflow_active(&current).unwrap_or(false);
-            if let Some(path) = find_existing_workflow_path(&repo, &wf_id) {
-                let meta_path = sidecar_path_for(&path);
-                if meta_path.exists() {
-                    let meta = load_meta(&meta_path, command)?;
-                    if meta.instance == alias {
-                        let _ = store_workflow(&repo, &alias, &current)?;
-                    }
-                }
+            if find_existing_workflow_path(&repo, &alias, &wf_id).is_some() {
+                let _ = store_workflow(&repo, &alias, &current)?;
             }
             (active, true)
         }
