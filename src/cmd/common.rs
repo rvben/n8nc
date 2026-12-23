@@ -72,8 +72,9 @@ pub(crate) const WORKFLOW_UPDATE_MUTABLE_FIELDS: &[&str] =
 /// `additionalProperties: false`, so any key it does not know about fails the
 /// whole request with HTTP 400 `settings must NOT have additional properties`.
 /// These keys are set through the n8n editor UI (they round-trip via `pull`)
-/// but are not part of the public API schema, which turns an otherwise valid
-/// `pull` -> edit -> `push` into a hard failure.
+/// but are missing from the public API schema of many released versions (newer
+/// ones list them), which turns an otherwise valid `pull` -> edit -> `push` into
+/// a hard failure.
 ///
 /// Omitting a settings key on update does not clear it: the server keeps the
 /// stored value for any key absent from the payload. Stripping these before a

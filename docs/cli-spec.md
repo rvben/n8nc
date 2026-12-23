@@ -526,7 +526,7 @@ These mirror `runs get --summary` / `--node`, which do the same for executions.
 The write is guarded:
 
 - **Lease.** The workflow is re-read immediately before writing. If it changed on the remote since it was read, the command exits `12` (conflict) rather than overwriting a concurrent edit.
-- **Mutable fields only.** The payload goes through the same `workflow_update_payload` that `push` uses, so `id`, `active` and timestamps are never sent.
+- **Mutable fields only.** The payload is the remote `name`, `nodes`, `connections` and `settings`, so `id`, `active` and timestamps are never sent. The settings the public API rejects (`binaryMode`, `timeSavedMode`) are left out, and the server keeps its stored values, as with `push`.
 - **Active is preserved.** n8n's update endpoint can return the workflow with `active` cleared. When that happens the workflow is reactivated and `reactivated: true` is reported.
 - **No-op writes nothing.** If the value already matches, no `PUT` is issued and `changed: false` is reported.
 - `--dry-run` reports the change without writing.

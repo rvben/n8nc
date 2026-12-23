@@ -161,32 +161,11 @@ async fn set_remote_changes_one_value_and_keeps_the_activation_state() {
     instance.seed(on.clone());
     let repo = Repo::new(&[("mock", &instance)]);
 
-    // `binaryMode` cannot be written through the public API, so it is left out
-    // here: `set-remote` sends the settings it read.
-    for id in ["wf-off", "wf-on"] {
-        instance.edit(id, |item| {
-            item["settings"]
-                .as_object_mut()
-                .unwrap()
-                .remove("binaryMode");
-        });
-    }
-    let without_binary_mode = |mut item: Value| {
-        item["settings"]
-            .as_object_mut()
-            .unwrap()
-            .remove("binaryMode");
-        item
-    };
-
     repo.ok(&["node", "set-remote", "wf-off", "Start", "value", "after"]);
     repo.ok(&["node", "set-remote", "On", "Start", "value", "after"]);
     assert_eq!(
         instance.workflows(),
-        [
-            with_value(without_binary_mode(off), "after"),
-            with_value(without_binary_mode(on), "after")
-        ]
+        [with_value(off, "after"), with_value(on, "after")]
     );
 }
 
