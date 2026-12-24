@@ -34,12 +34,12 @@ use crate::{
 
 use super::activate::require_session_auth;
 use super::common::{
-    Context, WEBHOOK_NODE_TYPE, emit_edit_result, emit_json, fetch_workflow_required,
-    finalize_created_workflow_source, load_loaded_repo, normalize_webhook_path,
-    parse_workflow_execute_input, print_message, print_response_body,
-    print_sensitive_warning_summary, read_request_body, remote_client,
+    Context, VERSION_DEPENDENT_SETTINGS, WEBHOOK_NODE_TYPE, emit_edit_result, emit_json,
+    fetch_workflow_required, finalize_created_workflow_source, load_loaded_repo,
+    normalize_webhook_path, parse_workflow_execute_input, print_message, print_response_body,
+    print_sensitive_warning_summary, read_request_body, rejects_a_setting, remote_client,
     resolve_existing_workflow_path, resolve_local_file_path, resolve_new_workflow_path,
-    stripped_settings_note, truncate, value_string, wait_for_workflow_active_state,
+    strip_settings, stripped_settings_note, truncate, value_string, wait_for_workflow_active_state,
     workflow_create_payload,
 };
 
@@ -454,9 +454,22 @@ async fn cmd_workflow_create(context: &Context, args: WorkflowCreateArgs) -> Res
         ));
     }
 
-    let (payload, stripped_settings) = workflow_create_payload(&source_path)?;
+    let (mut payload, mut stripped_settings) = workflow_create_payload(&source_path)?;
     let (client, _, base_url) = remote_client(&repo, Some(&alias), "workflow")?;
-    let created = client.create_workflow(&payload).await?;
+    let created = match client.create_workflow(&payload).await {
+        Err(err) if rejects_a_setting(&err) => {
+            let omitted = payload
+                .as_object_mut()
+                .map(|object| strip_settings(object, VERSION_DEPENDENT_SETTINGS))
+                .unwrap_or_default();
+            if omitted.is_empty() {
+                return Err(err);
+            }
+            stripped_settings.extend(omitted);
+            client.create_workflow(&payload).await?
+        }
+        result => result?,
+    };
     let created_id = workflow_id(&created).ok_or_else(|| {
         AppError::api(
             "workflow",

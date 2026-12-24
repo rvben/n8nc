@@ -355,6 +355,11 @@ Outcomes:
 
 If local edits also changed unsupported top-level fields, `push` fails explicitly instead of silently dropping them.
 
+Some `settings` are not writable through every version of the public API. Unchanged, they are left out of the request, the server keeps its stored values, and `push` lists them (`stripped_settings` in JSON). Changed locally:
+
+- `binaryMode` and `credentialResolverId`: refused. Older versions reject them and newer ones ignore them.
+- `timeSavedMode`: sent. n8n 2.36 applies it. A version that does not know it (such as 2.32) rejects the whole request, and `push` then fails without having written anything. Removing the key locally is refused, because the server would keep it.
+
 After a successful push, the CLI re-fetches the workflow and re-writes the workflow and sidecar from that remote snapshot so local state stays canonical.
 
 ## 10. Diff Model
@@ -440,6 +445,7 @@ Behavior:
 - `workflow create` requires a repo because it writes the new tracked file and sidecar into the configured workflow directory
 - `workflow create` refuses files that already have a sidecar and expects you to use `push` for tracked workflows
 - `workflow create` removes local `id` and `active` before the create request, ensures execution-saving `settings` defaults exist, normalizes webhook nodes for remote creation, and re-fetches the created workflow before storing the new tracked state
+- `workflow create` leaves out `binaryMode` and `credentialResolverId`, and also `timeSavedMode` when the n8n version rejects it; the note (`stripped_settings` in JSON) lists what was left out
 - `workflow execute` requires `[instances.<alias>.execute]` config for a local backend and intentionally fails with a config error when none is present
 - `workflow execute` supports inline input, file input, or stdin; input that parses as JSON is preserved structurally, otherwise it is passed through as a plain string
 - `workflow execute` resolves the workflow first, then expands `{workflow_id}`, `{workflow_name}`, `{instance_alias}`, and `{base_url}` placeholders in the configured backend arguments
@@ -537,7 +543,7 @@ These mirror `runs get --summary` / `--node`, which do the same for executions.
 The write is guarded:
 
 - **Lease.** The workflow is re-read immediately before writing. If it changed on the remote since it was read, the command exits `12` (conflict) rather than overwriting a concurrent edit.
-- **Mutable fields only.** The payload is the remote `name`, `nodes`, `connections` and `settings`, so `id`, `active` and timestamps are never sent. The settings the public API rejects (`binaryMode`, `timeSavedMode`) are left out, and the server keeps its stored values, as with `push`.
+- **Mutable fields only.** The payload is the remote `name`, `nodes`, `connections` and `settings`, so `id`, `active` and timestamps are never sent. The settings the public API rejects or ignores in some versions (`binaryMode`, `credentialResolverId`, `timeSavedMode`) are left out, and the server keeps its stored values, as with `push`.
 - **Active is preserved.** n8n's update endpoint can return the workflow with `active` cleared. When that happens the workflow is reactivated and `reactivated: true` is reported.
 - **No-op writes nothing.** If the value already matches, no `PUT` is issued and `changed: false` is reported.
 - `--dry-run` reports the change without writing.

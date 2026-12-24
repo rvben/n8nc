@@ -8,7 +8,8 @@
 //! Taken from the repo and not verified against a live instance here:
 //! - responses are bare workflow objects, lists are `{data, nextCursor}`;
 //! - a write accepts only `name`, `nodes`, `connections` and `settings` (and
-//!   requires all four), and rejects the settings in `REJECTED_SETTINGS`;
+//!   requires all four), and rejects the settings in `REJECTED_SETTINGS`, unless
+//!   `newer()` makes it ignore some and store the rest (both from the n8n source);
 //! - a `PUT` keeps the stored value of a settings key it leaves out;
 //! - a new workflow starts inactive, and a `PUT` leaves `active` as it was.
 //!
@@ -28,12 +29,16 @@ use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate, matchers::a
 const PAGE_CAP: usize = 250;
 const TOKEN: &str = "test-token";
 const WRITABLE: [&str; 4] = ["name", "nodes", "connections", "settings"];
-const REJECTED_SETTINGS: [&str; 2] = ["binaryMode", "timeSavedMode"];
+/// Settings the API of n8n 2.32 does not know, so a request with one is refused.
+const REJECTED_SETTINGS: [&str; 3] = ["binaryMode", "credentialResolverId", "timeSavedMode"];
+/// The ones n8n 2.36 accepts in a request and then ignores.
+const IGNORED_SETTINGS: [&str; 2] = ["binaryMode", "credentialResolverId"];
 
 #[derive(Default)]
 struct State {
     workflows: Vec<Value>,
     created: usize,
+    newer: bool,
     unknown: Vec<String>,
     unlisted: Vec<String>,
     unreadable: Vec<String>,
@@ -56,8 +61,8 @@ fn refuse(message: &str) -> ResponseTemplate {
     reply(400, json!({ "message": message }))
 }
 
-fn writable_body(request: &Request) -> Result<Map<String, Value>, &'static str> {
-    let body: Map<String, Value> =
+fn writable_body(request: &Request, newer: bool) -> Result<Map<String, Value>, &'static str> {
+    let mut body: Map<String, Value> =
         serde_json::from_slice(&request.body).map_err(|_| "request body must be object")?;
     if body.keys().any(|key| !WRITABLE.contains(&key.as_str())) {
         return Err("request/body must NOT have additional or read-only properties");
@@ -66,13 +71,17 @@ fn writable_body(request: &Request) -> Result<Map<String, Value>, &'static str> 
         return Err("request/body is missing a required property");
     }
     let settings = body["settings"]
-        .as_object()
+        .as_object_mut()
         .ok_or("settings must be object")?;
+    if newer {
+        settings.retain(|key, _| !IGNORED_SETTINGS.contains(&key.as_str()));
+        return Ok(body);
+    }
     if REJECTED_SETTINGS
         .iter()
         .any(|key| settings.contains_key(*key))
     {
-        return Err("settings must NOT have additional properties");
+        return Err("request/body/settings must NOT have additional properties");
     }
     Ok(body)
 }
@@ -131,7 +140,7 @@ impl Respond for Api {
                 let cursor = (next < matches.len()).then(|| next.to_string());
                 reply(200, json!({ "data": page, "nextCursor": cursor }))
             }
-            ("POST", ["api", "v1", "workflows"]) => match writable_body(request) {
+            ("POST", ["api", "v1", "workflows"]) => match writable_body(request, state.newer) {
                 Err(message) => refuse(message),
                 Ok(mut body) => {
                     state.created += 1;
@@ -154,7 +163,7 @@ impl Respond for Api {
                 let Some(at) = state.position(id) else {
                     return missing();
                 };
-                match writable_body(request) {
+                match writable_body(request, state.newer) {
                     Err(message) => refuse(message),
                     Ok(mut body) => {
                         let stored = &mut state.workflows[at];
@@ -233,6 +242,12 @@ impl Instance {
         let mut state = self.state.lock().expect("state");
         let at = state.position(id).expect("workflow to edit");
         change(&mut state.workflows[at]);
+    }
+
+    /// Behave like n8n 2.36, which knows more settings than 2.32.
+    pub fn newer(self) -> Self {
+        self.state.lock().expect("state").newer = true;
+        self
     }
 
     /// A listing that stops short: the workflow exists but no page holds it.

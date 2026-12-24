@@ -131,6 +131,119 @@ async fn push_changes_what_was_edited_and_nothing_else() {
     assert_eq!(instance.get("wf-1"), with_value(one, "after"));
 }
 
+/// Replace one setting in a local file; `None` removes it.
+fn set_setting(repo: &Repo, file: &str, key: &str, value: Option<&str>) {
+    let path = repo.path(file);
+    let mut workflow = json_file(&path);
+    let settings = workflow["settings"].as_object_mut().expect("settings");
+    match value {
+        Some(value) => settings.insert(key.into(), value.into()),
+        None => settings.remove(key),
+    };
+    fs::write(&path, workflow.to_string()).expect("write workflow");
+}
+
+#[tokio::test]
+async fn a_changed_time_saved_mode_is_pushed_where_n8n_knows_it() {
+    let file = "workflows/one--wf-1.workflow.json";
+    let mut stored = workflow("wf-1", "One", false);
+    stored["settings"]["timeSavedMode"] = "fixed".into();
+    stored["settings"]["credentialResolverId"] = "resolver-1".into();
+    let mut changed = stored.clone();
+    changed["settings"]["timeSavedMode"] = "dynamic".into();
+
+    for push in [&["push", file][..], &["push", "--all"]] {
+        let instance = Instance::start().await.newer();
+        instance.seed(stored.clone());
+        let repo = Repo::new(&[("mock", &instance)]);
+        repo.ok(&["pull", "--all"]);
+        set_setting(&repo, file, "timeSavedMode", Some("dynamic"));
+        repo.ok(push);
+        assert_eq!(instance.get("wf-1"), changed, "{push:?}");
+        assert_eq!(
+            json_file(&repo.path(file))["settings"]["timeSavedMode"],
+            "dynamic"
+        );
+
+        // The server keeps a setting that is left out, so it cannot be removed.
+        set_setting(&repo, file, "timeSavedMode", None);
+        repo.fails(push);
+        assert_eq!(instance.get("wf-1"), changed, "{push:?}");
+    }
+
+    let instance = Instance::start().await;
+    instance.seed(stored.clone());
+    let repo = Repo::new(&[("mock", &instance)]);
+    repo.ok(&["pull", "--all"]);
+    set_setting(&repo, file, "timeSavedMode", Some("dynamic"));
+    let before = repo.snapshot();
+    let error = repo.fails(&["push", file]);
+    assert_eq!(error["kind"], "validation", "{error}");
+    let message = error["message"].as_str().expect("message");
+    assert!(message.starts_with("Nothing was pushed"), "{message}");
+    assert!(message.contains("timeSavedMode"), "{message}");
+    assert_eq!(instance.get("wf-1"), stored);
+    assert_eq!(repo.snapshot(), before);
+}
+
+#[tokio::test]
+async fn a_setting_n8n_ignores_or_rejects_does_not_stop_other_changes() {
+    let file = "workflows/one--wf-1.workflow.json";
+    let mut stored = workflow("wf-1", "One", false);
+    stored["settings"]["timeSavedMode"] = "fixed".into();
+    stored["settings"]["credentialResolverId"] = "resolver-1".into();
+    for newer in [false, true] {
+        let mut instance = Instance::start().await;
+        if newer {
+            instance = instance.newer();
+        }
+        instance.seed(stored.clone());
+        let repo = Repo::new(&[("mock", &instance)]);
+        repo.ok(&["pull", "--all"]);
+
+        repo.ok(&["node", "set", file, "Start", "value", "after"]);
+        repo.ok(&["push", file]);
+        repo.ok(&["node", "set-remote", "wf-1", "Start", "value", "later"]);
+        assert_eq!(instance.get("wf-1"), with_value(stored.clone(), "later"));
+
+        repo.ok(&["pull", "--all"]);
+        for key in ["binaryMode", "credentialResolverId"] {
+            set_setting(&repo, file, key, Some("changed"));
+            let error = repo.fails(&["push", file]);
+            assert_eq!(error["kind"], "validation", "{key}: {error}");
+            repo.ok(&["pull", "wf-1", "--force"]);
+        }
+        assert_eq!(instance.get("wf-1"), with_value(stored.clone(), "later"));
+    }
+}
+
+#[tokio::test]
+async fn create_keeps_time_saved_mode_where_n8n_knows_it() {
+    for (newer, stripped) in [
+        (false, json!(["binaryMode", "timeSavedMode"])),
+        (true, json!(["binaryMode"])),
+    ] {
+        let mut instance = Instance::start().await;
+        if newer {
+            instance = instance.newer();
+        }
+        let repo = Repo::new(&[("mock", &instance)]);
+        let mut draft = workflow("draft", "Draft", false);
+        draft["settings"]["timeSavedMode"] = "fixed".into();
+        for key in ["tags", "staticData"] {
+            draft.as_object_mut().expect("draft").remove(key);
+        }
+        fs::write(repo.path("draft.workflow.json"), draft.to_string()).expect("write draft");
+
+        let created = repo.ok(&["workflow", "create", "draft.workflow.json"]);
+
+        assert_eq!(created["stripped_settings"], stripped);
+        assert_eq!(instance.workflows().len(), 1);
+        let mode = &instance.workflows()[0]["settings"]["timeSavedMode"];
+        assert_eq!(*mode, if newer { json!("fixed") } else { Value::Null });
+    }
+}
+
 #[tokio::test]
 async fn neither_push_overwrites_an_edit_made_on_the_instance() {
     let instance = Instance::start().await;

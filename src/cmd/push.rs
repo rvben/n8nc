@@ -4,6 +4,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::{
+    api::ApiClient,
     canonical::{canonicalize_workflow, hash_value},
     cli::PushArgs,
     config::{LoadedRepo, resolve_instance_alias},
@@ -16,10 +17,10 @@ use crate::{
 };
 
 use super::common::{
-    Context, changed_incompatible_settings, emit_json, fetch_workflow_required, is_zero,
-    load_loaded_repo, print_message, print_sensitive_warning_summary, remote_client,
-    resolve_tracked_workflow_file, stripped_settings_note, unsupported_push_fields,
-    workflow_update_payload,
+    Context, emit_json, fetch_workflow_required, is_zero, load_loaded_repo, print_message,
+    print_sensitive_warning_summary, rejects_a_setting, remote_client,
+    resolve_tracked_workflow_file, setting_changes, stripped_settings_note,
+    unsupported_push_fields, workflow_update_payload,
 };
 
 #[derive(Debug, Serialize)]
@@ -158,22 +159,15 @@ pub(crate) async fn cmd_push(context: &Context, args: PushArgs) -> Result<(), Ap
         ));
     }
 
-    let changed_incompatible = changed_incompatible_settings(&canonical, &remote_canonical);
-    if !changed_incompatible.is_empty() {
-        return Err(AppError::validation(
-            "push",
-            format!(
-                "The n8n public API cannot change these editor-only setting(s): {}.",
-                changed_incompatible.join(", ")
-            ),
-        )
-        .with_suggestion("Change them in the n8n editor, or revert them locally before pushing."));
-    }
-
-    let (payload, stripped_settings) = workflow_update_payload(&workflow)?;
-    let name = workflow_name(&canonical).unwrap_or_else(|| "workflow".to_string());
-    store_target(&repo, &alias, &meta.workflow_id, &name)?;
-    client.update_workflow(&meta.workflow_id, &payload).await?;
+    let (payload, stripped_settings) = send_update(
+        &client,
+        &repo,
+        &alias,
+        &meta.workflow_id,
+        &canonical,
+        &remote_canonical,
+    )
+    .await?;
     let updated = fetch_workflow_required(
         &client,
         &meta.workflow_id,
@@ -235,6 +229,44 @@ pub(crate) async fn cmd_push(context: &Context, args: PushArgs) -> Result<(), Ap
         }
         print_sensitive_warning_summary(&stored.workflow_path, warning_count);
         Ok(())
+    }
+}
+
+/// Write a locally changed workflow to the instance. Returns the payload that was
+/// sent and the settings that were left out of it. A refusal writes nothing.
+async fn send_update(
+    client: &ApiClient,
+    repo: &LoadedRepo,
+    alias: &str,
+    workflow_id: &str,
+    local: &Value,
+    remote: &Value,
+) -> Result<(Value, Vec<String>), AppError> {
+    let refuse = |message: String| {
+        AppError::validation("push", message).with_suggestion(
+            "Change them in the n8n editor, or revert them locally before pushing.",
+        )
+    };
+    let changes = setting_changes(local, remote);
+    if !changes.unwritable.is_empty() {
+        return Err(refuse(format!(
+            "The n8n public API cannot change these editor-only setting(s): {}.",
+            changes.unwritable.join(", ")
+        )));
+    }
+
+    let (payload, stripped) = workflow_update_payload(local, &changes.version_dependent)?;
+    let name = workflow_name(local).unwrap_or_else(|| "workflow".to_string());
+    store_target(repo, alias, workflow_id, &name)?;
+    match client.update_workflow(workflow_id, &payload).await {
+        Err(err) if rejects_a_setting(&err) && !changes.version_dependent.is_empty() => {
+            Err(refuse(format!(
+                "Nothing was pushed: n8n does not know one of the settings, probably {}, which older versions cannot change through the public API ({}).",
+                changes.version_dependent.join(", "),
+                err.message
+            )))
+        }
+        result => result.map(|_| (payload, stripped)),
     }
 }
 
@@ -523,22 +555,15 @@ async fn push_one_workflow(
         ));
     }
 
-    let changed_incompatible = changed_incompatible_settings(&canonical, &remote_canonical);
-    if !changed_incompatible.is_empty() {
-        return Err(AppError::validation(
-            "push",
-            format!(
-                "The n8n public API cannot change these editor-only setting(s): {}.",
-                changed_incompatible.join(", ")
-            ),
-        )
-        .with_suggestion("Change them in the n8n editor, or revert them locally before pushing."));
-    }
-
-    let (payload, stripped_settings) = workflow_update_payload(&workflow)?;
-    let name = workflow_name(&canonical).unwrap_or_else(|| "workflow".to_string());
-    store_target(repo, &alias, &meta.workflow_id, &name)?;
-    client.update_workflow(&meta.workflow_id, &payload).await?;
+    let (_, stripped_settings) = send_update(
+        &client,
+        repo,
+        &alias,
+        &meta.workflow_id,
+        &canonical,
+        &remote_canonical,
+    )
+    .await?;
     let updated = fetch_workflow_required(
         &client,
         &meta.workflow_id,

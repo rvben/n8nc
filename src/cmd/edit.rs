@@ -16,8 +16,9 @@ use crate::{
 
 use super::{
     common::{
-        Context, emit_edit_result, emit_json, load_loaded_repo, parse_node_value, remote_client,
-        resolve_local_file_path, strip_push_incompatible_settings,
+        Context, PUSH_INCOMPATIBLE_SETTINGS, VERSION_DEPENDENT_SETTINGS, emit_edit_result,
+        emit_json, load_loaded_repo, parse_node_value, remote_client, resolve_local_file_path,
+        strip_settings,
     },
     workflow::{print_workflow_nodes, summarize_workflow_nodes},
 };
@@ -129,8 +130,8 @@ async fn cmd_node_set_remote(context: &Context, args: NodeSetRemoteArgs) -> Resu
 }
 
 /// The mutable fields of a remote workflow, taken verbatim apart from the
-/// settings the public API rejects (see `PUSH_INCOMPATIBLE_SETTINGS`), which the
-/// server keeps when they are left out.
+/// settings the public API rejects or ignores (see `PUSH_INCOMPATIBLE_SETTINGS`
+/// and `VERSION_DEPENDENT_SETTINGS`), which the server keeps when left out.
 ///
 /// Unlike `workflow_update_payload`, this neither canonicalizes nor injects
 /// default settings: the remote workflow is edited, not normalized, so a
@@ -163,7 +164,9 @@ fn remote_update_payload(workflow: &Value) -> Result<Value, AppError> {
             payload.insert(key.to_string(), value.clone());
         }
     }
-    strip_push_incompatible_settings(&mut payload);
+    for keys in [PUSH_INCOMPATIBLE_SETTINGS, VERSION_DEPENDENT_SETTINGS] {
+        strip_settings(&mut payload, keys);
+    }
     Ok(Value::Object(payload))
 }
 

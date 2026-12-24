@@ -66,15 +66,13 @@ pub(crate) fn is_zero(value: &usize) -> bool {
 pub(crate) const WORKFLOW_UPDATE_MUTABLE_FIELDS: &[&str] =
     &["name", "nodes", "connections", "settings"];
 
-/// Workflow `settings` keys that the n8n public API rejects on create/update.
+/// Workflow `settings` keys that the n8n public API never writes.
 ///
 /// The public API validates the request body's `settings` object with
 /// `additionalProperties: false`, so any key it does not know about fails the
 /// whole request with HTTP 400 `settings must NOT have additional properties`.
-/// These keys are set through the n8n editor UI (they round-trip via `pull`)
-/// but are missing from the public API schema of many released versions (newer
-/// ones list them), which turns an otherwise valid `pull` -> edit -> `push` into
-/// a hard failure.
+/// These keys round-trip via `pull`, but older versions reject them, and newer
+/// ones (seen in 2.36) accept and ignore them because n8n derives their values.
 ///
 /// Omitting a settings key on update does not clear it: the server keeps the
 /// stored value for any key absent from the payload. Stripping these before a
@@ -84,7 +82,13 @@ pub(crate) const WORKFLOW_UPDATE_MUTABLE_FIELDS: &[&str] =
 /// allowlist of accepted ones, because n8n Cloud accepts several keys that are
 /// absent from the published schema (for example `callerPolicy` and
 /// `availableInMCP`); an allowlist would silently drop those.
-pub(crate) const PUSH_INCOMPATIBLE_SETTINGS: &[&str] = &["binaryMode", "timeSavedMode"];
+pub(crate) const PUSH_INCOMPATIBLE_SETTINGS: &[&str] = &["binaryMode", "credentialResolverId"];
+
+/// Workflow `settings` keys that newer n8n versions write (seen in 2.36) and
+/// older ones reject (seen in 2.32) like the keys above. They are sent only when
+/// there is a value to set. The server validates a request before writing
+/// anything, so its refusal tells the versions apart without a side effect.
+pub(crate) const VERSION_DEPENDENT_SETTINGS: &[&str] = &["timeSavedMode"];
 
 pub(crate) const ACTIVATION_POLL_ATTEMPTS: usize = 8;
 pub(crate) const ACTIVATION_POLL_INTERVAL_MS: u64 = 250;
@@ -525,7 +529,7 @@ pub(crate) fn workflow_create_payload(path: &Path) -> Result<(Value, Vec<String>
     object.remove("id");
     object.remove("active");
     apply_default_workflow_settings(object)?;
-    let stripped = strip_push_incompatible_settings(object);
+    let stripped = strip_settings(object, PUSH_INCOMPATIBLE_SETTINGS);
 
     let has_name = object
         .get("name")
@@ -554,18 +558,18 @@ pub(crate) fn workflow_create_payload(path: &Path) -> Result<(Value, Vec<String>
     Ok((canonicalize_workflow(&payload)?, stripped))
 }
 
-/// Remove workflow `settings` keys the n8n public API rejects (see
-/// [`PUSH_INCOMPATIBLE_SETTINGS`]). Returns the removed keys, sorted, so callers
-/// can report what was omitted. The server retains stored values for omitted
-/// keys, so this is lossless.
-pub(crate) fn strip_push_incompatible_settings(
+/// Remove workflow `settings` keys. Returns the ones that were there, sorted, so
+/// callers can report what was omitted. An update keeps the stored values of
+/// omitted keys, so there this is lossless.
+pub(crate) fn strip_settings(
     object: &mut serde_json::Map<String, Value>,
+    keys: &[&str],
 ) -> Vec<String> {
     let Some(settings) = object.get_mut("settings").and_then(Value::as_object_mut) else {
         return Vec::new();
     };
     let mut stripped = Vec::new();
-    for key in PUSH_INCOMPATIBLE_SETTINGS {
+    for key in keys {
         if settings.remove(*key).is_some() {
             stripped.push((*key).to_string());
         }
@@ -574,25 +578,54 @@ pub(crate) fn strip_push_incompatible_settings(
     stripped
 }
 
-/// Incompatible settings keys (see [`PUSH_INCOMPATIBLE_SETTINGS`]) whose local
-/// value differs from the remote value. Because these keys are dropped from the
-/// update payload, a local change to one of them cannot be applied by push;
-/// callers reject such a change instead of silently discarding it.
-pub(crate) fn changed_incompatible_settings(local: &Value, remote: &Value) -> Vec<String> {
-    let local_settings = local.get("settings");
-    let remote_settings = remote.get("settings");
-    PUSH_INCOMPATIBLE_SETTINGS
-        .iter()
-        .filter(|key| {
-            local_settings.and_then(|settings| settings.get(**key))
-                != remote_settings.and_then(|settings| settings.get(**key))
-        })
-        .map(|key| (*key).to_string())
-        .collect()
+/// The settings a push cannot simply send or leave out.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct SettingChanges {
+    /// Changed locally in a way the API cannot apply: a key it never writes, or
+    /// a key removed locally, which the server would keep. Callers reject these
+    /// instead of silently discarding the change.
+    pub(crate) unwritable: Vec<String>,
+    /// [`VERSION_DEPENDENT_SETTINGS`] with a new value to send.
+    pub(crate) version_dependent: Vec<&'static str>,
+}
+
+pub(crate) fn setting_changes(local: &Value, remote: &Value) -> SettingChanges {
+    let value = |workflow: &Value, key: &str| {
+        workflow
+            .get("settings")
+            .and_then(|settings| settings.get(key))
+            .cloned()
+    };
+    let changed = |key: &str| value(local, key) != value(remote, key);
+    let mut changes = SettingChanges::default();
+    for key in PUSH_INCOMPATIBLE_SETTINGS {
+        if changed(key) {
+            changes.unwritable.push((*key).to_string());
+        }
+    }
+    for key in VERSION_DEPENDENT_SETTINGS {
+        if changed(key) {
+            if value(local, key).is_some() {
+                changes.version_dependent.push(key);
+            } else {
+                changes.unwritable.push((*key).to_string());
+            }
+        }
+    }
+    changes
+}
+
+/// Whether the API refused a write because it does not know one of the
+/// `settings` keys. It does not say which one. Nothing was written then.
+pub(crate) fn rejects_a_setting(error: &AppError) -> bool {
+    error.code == "api.http_400"
+        && error
+            .message
+            .contains("settings must NOT have additional properties")
 }
 
 /// Human-readable note describing settings omitted from a create/push because
-/// the n8n public API rejects them. `retained_by_server` is true for updates
+/// the n8n public API does not write them in every version. `retained_by_server` is true for updates
 /// (the server keeps the stored value for omitted keys) and false for creates
 /// (the new workflow simply will not have the key). Returns `None` when nothing
 /// was stripped.
@@ -609,12 +642,17 @@ pub(crate) fn stripped_settings_note(
         "the created workflow will not have them"
     };
     Some(format!(
-        "Note: omitted API-incompatible setting(s): {} ({tail}).",
+        "Note: left out setting(s) that not every n8n version accepts through its API: {} ({tail}).",
         stripped.join(", ")
     ))
 }
 
-pub(crate) fn workflow_update_payload(workflow: &Value) -> Result<(Value, Vec<String>), AppError> {
+/// The body of an update, and the settings left out of it. `send` names the
+/// [`VERSION_DEPENDENT_SETTINGS`] that have a new value; the others are left out.
+pub(crate) fn workflow_update_payload(
+    workflow: &Value,
+    send: &[&str],
+) -> Result<(Value, Vec<String>), AppError> {
     let mut payload = canonicalize_workflow(workflow)?;
     let object = payload
         .as_object_mut()
@@ -655,7 +693,13 @@ pub(crate) fn workflow_update_payload(workflow: &Value) -> Result<(Value, Vec<St
         }
     }
 
-    let stripped = strip_push_incompatible_settings(&mut out);
+    let omit: Vec<&str> = PUSH_INCOMPATIBLE_SETTINGS
+        .iter()
+        .chain(VERSION_DEPENDENT_SETTINGS)
+        .filter(|key| !send.contains(key))
+        .copied()
+        .collect();
+    let stripped = strip_settings(&mut out, &omit);
     Ok((canonicalize_workflow(&Value::Object(out))?, stripped))
 }
 
@@ -948,7 +992,7 @@ mod tests {
     use crate::config::{InstanceConfig, LoadedRepo, RepoConfig};
 
     use super::{
-        changed_incompatible_settings, resolve_tracked_workflow_file, unsupported_push_fields,
+        SettingChanges, resolve_tracked_workflow_file, setting_changes, unsupported_push_fields,
         workflow_update_payload,
     };
 
@@ -991,17 +1035,20 @@ mod tests {
 
     #[test]
     fn workflow_update_payload_only_keeps_mutable_fields() {
-        let (payload, stripped) = workflow_update_payload(&json!({
-            "id": "wf-1",
-            "name": "Example",
-            "active": true,
-            "description": "ignored",
-            "tags": [{"id": "tag-1"}],
-            "nodes": [],
-            "connections": {},
-            "settings": {},
-            "meta": {"foo": "bar"}
-        }))
+        let (payload, stripped) = workflow_update_payload(
+            &json!({
+                "id": "wf-1",
+                "name": "Example",
+                "active": true,
+                "description": "ignored",
+                "tags": [{"id": "tag-1"}],
+                "nodes": [],
+                "connections": {},
+                "settings": {},
+                "meta": {"foo": "bar"}
+            }),
+            &[],
+        )
         .expect("update payload");
 
         assert!(stripped.is_empty());
@@ -1024,7 +1071,7 @@ mod tests {
 
     #[test]
     fn workflow_update_payload_strips_api_incompatible_settings() {
-        let (payload, stripped) = workflow_update_payload(&json!({
+        let workflow = json!({
             "id": "wf-1",
             "name": "Example",
             "nodes": [],
@@ -1033,14 +1080,15 @@ mod tests {
                 "executionOrder": "v1",
                 "callerPolicy": "workflowsFromSameOwner",
                 "binaryMode": "separate",
+                "credentialResolverId": "resolver-1",
                 "timeSavedMode": "fixed"
             }
-        }))
-        .expect("update payload");
+        });
+        let (payload, stripped) = workflow_update_payload(&workflow, &[]).expect("update payload");
 
         assert_eq!(
             stripped,
-            vec!["binaryMode".to_string(), "timeSavedMode".to_string()]
+            ["binaryMode", "credentialResolverId", "timeSavedMode"]
         );
         let settings = payload
             .get("settings")
@@ -1057,24 +1105,40 @@ mod tests {
             settings.get("executionOrder").and_then(Value::as_str),
             Some("v1")
         );
+
+        let (payload, stripped) =
+            workflow_update_payload(&workflow, &["timeSavedMode"]).expect("update payload");
+        assert_eq!(stripped, ["binaryMode", "credentialResolverId"]);
+        assert_eq!(payload["settings"]["timeSavedMode"], "fixed");
     }
 
     #[test]
-    fn changed_incompatible_settings_flags_only_changed_keys() {
-        let remote = json!({
-            "settings": { "binaryMode": "separate", "timeSavedMode": "fixed", "executionOrder": "v1" }
-        });
-        let local = json!({
-            "settings": { "binaryMode": "default", "timeSavedMode": "fixed", "executionOrder": "v1" }
-        });
+    fn setting_changes_separates_what_can_be_sent_from_what_cannot() {
+        let remote = json!({"settings": {
+            "binaryMode": "separate", "timeSavedMode": "fixed", "executionOrder": "v1"
+        }});
+        assert_eq!(setting_changes(&remote, &remote), SettingChanges::default());
 
-        // Only the changed incompatible key is reported.
+        let changed = json!({"settings": {
+            "binaryMode": "default", "credentialResolverId": "r", "timeSavedMode": "dynamic"
+        }});
         assert_eq!(
-            changed_incompatible_settings(&local, &remote),
-            vec!["binaryMode".to_string()]
+            setting_changes(&changed, &remote),
+            SettingChanges {
+                unwritable: vec!["binaryMode".into(), "credentialResolverId".into()],
+                version_dependent: vec!["timeSavedMode"],
+            }
         );
-        // An unchanged round-trip reports nothing.
-        assert!(changed_incompatible_settings(&remote, &remote).is_empty());
+
+        // The server keeps a key that is left out, so removing one cannot work.
+        let removed = json!({"settings": {"binaryMode": "separate"}});
+        assert_eq!(
+            setting_changes(&removed, &remote),
+            SettingChanges {
+                unwritable: vec!["timeSavedMode".into()],
+                version_dependent: vec![],
+            }
+        );
     }
 
     #[test]
