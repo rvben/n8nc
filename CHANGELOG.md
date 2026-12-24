@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.6.1](https://github.com/rvben/n8nc/compare/v0.6.0...v0.6.1) - 2026-12-25
+
+### Fixed
+
+- write timeSavedMode where the n8n version supports it ([595f75f](https://github.com/rvben/n8nc/commit/595f75f279df8c1f2ec242bef66a25a4b1a77e53))
+
 ## [0.6.0](https://github.com/rvben/n8nc/compare/v0.5.5...v0.6.0) - 2026-12-24
 
 ### Breaking Changes
