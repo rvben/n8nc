@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.6.0](https://github.com/rvben/n8nc/compare/v0.5.5...v0.6.0) - 2026-12-24
+
+### Breaking Changes
+
+- keep unpushed local edits on pull and state changes ([9685b29](https://github.com/rvben/n8nc/commit/9685b29f7c589b59555a08f703e74cdf26252cd1))
+
+### Fixed
+
+- refuse to remove a file tracked to another instance ([03d145d](https://github.com/rvben/n8nc/commit/03d145dee149fe938e4b7627624eef3bb5a1d319))
+- leave another instance's workflow file alone ([dc7b5b4](https://github.com/rvben/n8nc/commit/dc7b5b462ab322ad471583655bab321e8b449856))
+- omit API-incompatible settings in node set-remote ([bbdc540](https://github.com/rvben/n8nc/commit/bbdc540fd225d068839562efcece039b02538fc5))
+- keep node parameters named createdAt or updatedAt ([7ee91dd](https://github.com/rvben/n8nc/commit/7ee91ddc8ccbb6363a7f0e213cb5066fd45007ba))
+- prune only files whose workflow is gone and unedited ([4b205f0](https://github.com/rvben/n8nc/commit/4b205f081dbe079ef4c707d346b1a1b7e4956ab4))
+
 ## [0.5.5](https://github.com/rvben/n8nc/compare/v0.5.4...v0.5.5) - 2026-12-02
 
 ### Breaking Changes
