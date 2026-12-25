@@ -1,4 +1,4 @@
-.PHONY: build release test lint fmt check msrv clean install release-patch release-minor release-major
+.PHONY: build release test lint fmt check coverage msrv clean install release-patch release-minor release-major
 
 # Minimum supported Rust version, read from Cargo.toml.
 MSRV := $(shell sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
@@ -20,6 +20,9 @@ fmt:
 	cargo fmt
 
 check: lint test
+
+coverage:
+	cargo tarpaulin --out xml
 
 msrv:
 	cargo +$(MSRV) check --locked --all-targets
