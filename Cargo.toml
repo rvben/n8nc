@@ -24,7 +24,7 @@ serde_json = { version = "1.0.157", features = ["preserve_order"] }
 sha2 = "0.10.9"
 similar = "2.7.0"
 thiserror = "2.0.21"
-tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread"] }
 toml = "0.8.23"
 walkdir = "2.5.1"
 
